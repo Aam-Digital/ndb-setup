@@ -451,6 +451,56 @@ ensureAccountManagerRealmManagementRoles() {
 }
 
 ##############################
+# kc-admin-api client scope of the "app" client
+##############################
+
+# Since Keycloak 26.8.2 the Admin REST API accepts only tokens that carry its built-in `kc-admin-api` client
+# scope. The app calls that API with the user's own token (its user account management), so the "app"
+# client needs the scope as a default scope - as an optional one it would only be in tokens the app asks
+# for it explicitly. Fresh clients get it from client_config.json.
+APP_ADMIN_API_SCOPE="kc-admin-api"
+
+# Make APP_ADMIN_API_SCOPE a default client scope of the realm's "app" client if it is not one yet
+# (idempotent). Prints nothing when nothing is missing. Args: realm, app client uuid
+ensureAppClientAdminApiScope() {
+  local realm="$1" clientUuid="$2" defaults optionals scopes scopeId
+  if ! defaults=$(kcApi GET "$realm/clients/$clientUuid/default-client-scopes") \
+    || ! optionals=$(kcApi GET "$realm/clients/$clientUuid/optional-client-scopes") \
+    || ! jq -e -n --argjson d "$defaults" --argjson o "$optionals" \
+      '($d | type) == "array" and ($o | type) == "array"' >/dev/null 2>&1; then
+    echo "  ERROR: could not read the client scopes of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if jq -e --arg s "$APP_ADMIN_API_SCOPE" 'any(.[]; .name == $s)' <<<"$defaults" >/dev/null; then
+    return 0
+  fi
+
+  # built into every realm by Keycloak 26.8.2 and later
+  if ! scopes=$(kcApi GET "$realm/client-scopes") \
+    || ! scopeId=$(jq -er --arg s "$APP_ADMIN_API_SCOPE" \
+      'if type == "array" then (map(select(.name == $s))[0].id // "") else error end' <<<"$scopes" 2>/dev/null); then
+    echo "  ERROR: could not read the client scopes of realm '$realm'."
+    return 1
+  fi
+  if [ -z "$scopeId" ]; then
+    echo "  ERROR: realm '$realm' has no '$APP_ADMIN_API_SCOPE' client scope (Keycloak older than 26.8.2?)."
+    return 1
+  fi
+
+  # a scope is either default or optional for a client
+  if jq -e --arg s "$APP_ADMIN_API_SCOPE" 'any(.[]; .name == $s)' <<<"$optionals" >/dev/null \
+    && ! kcApi DELETE "$realm/clients/$clientUuid/optional-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not remove the optional '$APP_ADMIN_API_SCOPE' scope of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if ! kcApi PUT "$realm/clients/$clientUuid/default-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not add the '$APP_ADMIN_API_SCOPE' scope to the 'app' client in realm '$realm'."
+    return 1
+  fi
+  echo "  ~ added the '$APP_ADMIN_API_SCOPE' client scope to the 'app' client of realm '$realm'"
+}
+
+##############################
 # exact_username User Profile attribute
 ##############################
 

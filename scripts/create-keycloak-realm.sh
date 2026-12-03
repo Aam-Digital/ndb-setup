@@ -19,6 +19,8 @@ Re-running it on an existing instance reuses the realm and repairs what older re
     by the app's "Roles & Permissions" admin UI (users have to log out and back in)
   - the admin-only "exact_username" User Profile attribute, which realms upgraded in place to Keycloak 26
     lose (see keycloak/README.md)
+  - the "kc-admin-api" default client scope of the "app" client, without which Keycloak 26.8.2 and later
+    reject the app's user account management (logged-in users may have to log in again)
 It refuses to create a new realm for an instance that was already set up, or to repoint an instance that uses
 another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
@@ -134,7 +136,7 @@ if client=$(getKeycloakClientUuid "$org" app); then
   echo "Keycloak 'app' client already exists ($client), skipping creation."
 else
   echo "Creating Keycloak 'app' client..."
-  if ! kcCreate "$org/clients" "$(jq --arg url "https://$url" '.baseUrl = $url' "$ndbSetupDir/keycloak/client_config.json")" >/dev/null; then
+  if ! client=$(kcCreate "$org/clients" "$(jq --arg url "https://$url" '.baseUrl = $url' "$ndbSetupDir/keycloak/client_config.json")"); then
     echo "ERROR: failed to create Keycloak 'app' client. Abort."
     exit 1
   fi
@@ -149,10 +151,11 @@ fi
 [ "$(getVar "$path/.env" REPLICATION_BACKEND_PUBLIC_KEY)" == "$publicKey" ] || upsertEnv REPLICATION_BACKEND_PUBLIC_KEY "$publicKey" "$path/.env"
 [ "$(getVar "$path/.env" KEYCLOAK_JWT_KID)" == "$kid" ] || upsertEnv KEYCLOAK_JWT_KID "$kid" "$path/.env"
 
-# Repairs for realms created from an older realm template (fresh realms already have both).
+# Repairs for realms created from an older realm template (fresh realms already have all of them).
 repairFailed=false
 ensureAccountManagerRealmManagementRoles "$org" || repairFailed=true
 ensureExactUsernameUserProfileAttribute "$org" || repairFailed=true
+ensureAppClientAdminApiScope "$org" "$client" || repairFailed=true
 
 if [ "$repairFailed" = true ]; then
   echo "Keycloak realm '$org' is configured, but a repair failed (see above)."

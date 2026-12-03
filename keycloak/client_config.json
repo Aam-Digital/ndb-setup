@@ -113,7 +113,8 @@
   ],
   "defaultClientScopes": [
     "email",
-    "openid"
+    "openid",
+    "kc-admin-api"
   ],
   "optionalClientScopes": [],
   "access": {

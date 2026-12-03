@@ -34,10 +34,11 @@ dropping the dead PostgreSQL/RabbitMQ keys of backends that still had their own 
 services whose config changed. Client secrets are never rotated. Run it again after raising
 AAM_BACKEND_SERVICE_VERSION, so the aam-backend client picks up the permissions the new release needs. A
 re-run imports the definitions only when something above is out of date, e.g. the service account's
-realm-management roles differ from the definition; other changes to a definition reach existing clients only
-with such an import. For all instances with the backend, either form - the first selects them by
-profile, the second lets every instance decide for itself, so a run that forgets the filter still repairs
-instead of enabling:
+realm-management roles differ from the definition or the aam-backend client lacks one of its default client
+scopes (such as "kc-admin-api", without which Keycloak 26.8.2 and later reject the client's Admin API calls);
+other changes to a definition reach existing clients only with such an import. For all instances with the
+backend, either form - the first selects them by profile, the second lets every instance decide for itself,
+so a run that forgets the filter still repairs instead of enabling:
   ./for-each-instance.sh --only backend ./enable-backend.sh
   ./for-each-instance.sh ./enable-backend.sh --repair-only
 EOF
@@ -214,9 +215,9 @@ writeReplicationBackendKeycloakClient() {
 
 # Bring an instance with the backend already enabled up to date, recreating only the services whose config
 # changed:
-# - Keycloak admin access: the aam-backend service account's realm-management roles (incl. "manage-clients")
-#   and KEYCLOAK_* in application.env. Without it, API clients relying on the client scopes the backend
-#   provisions are denied access (HTTP 403).
+# - Keycloak admin access: the aam-backend service account's realm-management roles (incl. "manage-clients"),
+#   the client's default client scopes (incl. "kc-admin-api") and KEYCLOAK_* in application.env. Without it,
+#   API clients relying on the client scopes the backend provisions are denied access (HTTP 403).
 # - replication-backend's permission checks: the aam-backend client in .env, and matching CouchDB
 #   credentials in application.env.
 # - the Carbone PDF render API (a per-instance "carbone-<instance>" client in the aam-platform realm).
@@ -234,8 +235,9 @@ repairBackendConfig() {
   legacyStorageConfigRemoved "$appEnv" "$envFile" || fixLegacyStorage=true
 
   # The Keycloak clients come from the definitions the instance's own aam-services release ships, so the
-  # roles the aam-backend service account must hold follow the version it runs. Only those roles are compared
-  # with the definition; the rest of the clients' settings are imported along whenever a repair imports.
+  # roles the aam-backend service account must hold follow the version it runs. Only those roles and the
+  # client's default client scopes are compared with the definition; the rest of the clients' settings are
+  # imported along whenever a repair imports.
   local backendVersion definition=""
   backendVersion=$(getInstanceBackendVersion "$envFile")
   # the aam-backend client lives in the instance's realm, which must be on the central Keycloak
@@ -255,7 +257,8 @@ repairBackendConfig() {
       || [ "$(getVar "$appEnv" KEYCLOAK_REALM)" != "$org" ] \
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTID)" != "aam-backend" ] \
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTSECRET)" != "$keycloakSecret" ] \
-      || ! backendServiceAccountRolesMatch "$org" "$definition"; then
+      || ! backendServiceAccountRolesMatch "$org" "$definition" \
+      || ! backendClientDefaultScopesMatch "$org" "$definition"; then
       fixKeycloakAdmin=true
     fi
     if [ -n "$definition" ] && { [ -z "$keycloakSecret" ] \

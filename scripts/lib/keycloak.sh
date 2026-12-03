@@ -275,7 +275,8 @@ _keycloakClientSecretOrNew() {
 ##############################
 
 # Ensure the realm's aam-backend client matches the definition the given aam-services release ships: the
-# client itself, its secret, and the realm-management roles of its service account (verified afterwards).
+# client itself, its secret, and the realm-management roles of its service account and its default client
+# scopes (both verified afterwards).
 # Idempotent, and it keeps the secret of an existing client.
 # Prints the client secret. Args: realm, aam-services version
 ensureKeycloakBackendClient() {
@@ -288,6 +289,11 @@ ensureKeycloakBackendClient() {
   if ! backendServiceAccountRolesMatch "$realm" "$definition"; then
     echo "  ERROR: the realm-management roles of the aam-backend service account in realm '$realm' do not" >&2
     echo "  match the definition of aam-services $version after the import." >&2
+    return 1
+  fi
+  if ! backendClientDefaultScopesMatch "$realm" "$definition"; then
+    echo "  ERROR: the aam-backend client in realm '$realm' lacks default client scopes of the definition of" >&2
+    echo "  aam-services $version after the import (a scope the realm does not have?)." >&2
     return 1
   fi
   echo "  aam-backend client in realm '$realm' matches the definition of aam-services $version." >&2
@@ -316,6 +322,19 @@ backendServiceAccountRolesMatch() {
   mappings=$(kcApi GET "$realm/users/$userId/role-mappings/clients/$mgmtUuid") || return 1
   actual=$(jq -r '.[].name' <<<"$mappings" 2>/dev/null | sort)
   [ "$actual" = "$expected" ]
+}
+
+# Returns 0 if the aam-backend client has every default client scope of the definition (e.g. "kc-admin-api",
+# without which Keycloak 26.8.2 and later reject its Admin REST API calls). Other default scopes the client has
+# are not compared: what matters is what it lacks.
+# Args: realm, definition JSON
+backendClientDefaultScopesMatch() {
+  local realm="$1" definition="$2" clientUuid scopes
+  clientUuid=$(getKeycloakClientUuid "$realm" aam-backend) || return 1
+  scopes=$(kcApi GET "$realm/clients/$clientUuid/default-client-scopes") || return 1
+  jq -e --argjson s "$scopes" '($s | type) == "array"
+    and ([.clients[] | select(.clientId == "aam-backend") | .defaultClientScopes[]?] - [$s[].name] | length) == 0' \
+    <<<"$definition" >/dev/null 2>&1
 }
 
 # Returns 0 if the aam-backend service account has all the given (effective) realm-management roles, else 1.

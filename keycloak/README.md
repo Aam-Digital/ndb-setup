@@ -38,6 +38,8 @@ Keycloak 26 specifics:
 - **`kc-admin-api` (26.8.2 and later):** the Admin REST API only accepts tokens that carry this built-in
   client scope. The app uses that API with the user's token for user account management, so the `app`
   client needs it as a default client scope. The upgrade creates the scope in every realm but gives it only
-  to Keycloak's own admin clients. Step 4 adds it to the `app` client; the `aam-backend` client gets it from
-  the client definition of aam-services when `enable-backend.sh` runs again. Until all realms are repaired,
-  Keycloak can run with `--spi-admin--audience-check-enabled=false`, which turns the check off.
+  to Keycloak's own admin clients. Step 4 adds it to the `app` client. The `aam-backend` client gets it from
+  the client definition of aam-services once the instance runs a release whose definition has it:
+  `enable-backend.sh` then imports the definition again, because the client lacks one of its default client
+  scopes. Until all realms are repaired, Keycloak can run with `--spi-admin--audience-check-enabled=false`,
+  which turns the check off.

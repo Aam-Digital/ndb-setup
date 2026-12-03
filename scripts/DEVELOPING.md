@@ -12,7 +12,7 @@ get fixed or updated:
 | Part of an instance | Script | Re-running it on an existing instance |
 | --- | --- | --- |
 | Folder, `.env`, `docker-compose.yml` | `create-instance.sh` | — (`update-compose.sh` updates the compose file) |
-| Keycloak realm and `app` client | `create-keycloak-realm.sh` | repairs the realm (roles, User Profile) |
+| Keycloak realm and `app` client | `create-keycloak-realm.sh` | repairs the realm (roles, User Profile, `app` client scopes) |
 | CouchDB config, databases, `_security` | `create-couchdb.sh` | re-applies the config for the current mode |
 | aam-backend-service | `enable-backend.sh` | repairs the backend config |
 | Other features | `enable-*.sh` | re-applies the feature's config, adds what's missing |
@@ -219,7 +219,7 @@ from real problems found while turning migrations into repairs:
 | [`secrets.sh`](lib/secrets.sh) | `getConfig` / `requireConfig`, and `_isBwsBackedKey` (which keys may come from Bitwarden) |
 | [`app-config.sh`](lib/app-config.sh) | the instance's `config.json` (requires jq): `getAppConfig`, `hasAppConfig`, `setAppConfig`, `removeAppConfig`; they edit the bind-mounted file in place |
 | [`couchdb.sh`](lib/couchdb.sh) | `couchdbInitStart` / `couchdbCurl` / `couchdbInitStop` / `couchdbRestart`: bring up the CouchDB init container (or reuse an already-running one), run authenticated requests, tear it down (leaving a reused one running) |
-| [`keycloak.sh`](lib/keycloak.sh) | `kcApi METHOD path [json]` / `kcCreate path json` for any admin API call (they get and refresh the admin token themselves), `getKeycloakToken` (to fail early), `requireCentralKeycloak`, `getKeycloakRealmStatus`, `getKeycloakRealmKey`, `getKeycloakClientUuid` / `getKeycloakClientSecret`, `getKeycloakClientDefinition` / `importKeycloakClientDefinition` (the client definitions aam-services ships in its image, imported with keycloak-config-cli), `ensureKeycloakBackendClient` / `ensureCarboneRenderClient` (print the secret), `backendServiceAccountRolesMatch`, `carboneClientHasAudienceMapper`, `serviceAccountHasRealmManagementRole`, `getKeycloakBackendClientSecret`, `ensureBackendKeycloakAdminConfig`, `ensureAccountManagerRealmManagementRoles`, `ensureExactUsernameUserProfileAttribute` |
+| [`keycloak.sh`](lib/keycloak.sh) | `kcApi METHOD path [json]` / `kcCreate path json` for any admin API call (they get and refresh the admin token themselves), `getKeycloakToken` (to fail early), `requireCentralKeycloak`, `getKeycloakRealmStatus`, `getKeycloakRealmKey`, `getKeycloakClientUuid` / `getKeycloakClientSecret`, `getKeycloakClientDefinition` / `importKeycloakClientDefinition` (the client definitions aam-services ships in its image, imported with keycloak-config-cli), `ensureKeycloakBackendClient` / `ensureCarboneRenderClient` (print the secret), `backendServiceAccountRolesMatch` / `backendClientDefaultScopesMatch`, `carboneClientHasAudienceMapper`, `serviceAccountHasRealmManagementRole`, `getKeycloakBackendClientSecret`, `ensureBackendKeycloakAdminConfig`, `ensureAccountManagerRealmManagementRoles`, `ensureExactUsernameUserProfileAttribute`, `ensureAppClientAdminApiScope` |
 
 The `.env` helpers (they work on any `KEY=value` file, e.g. `application.env`):
 

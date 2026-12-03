@@ -275,7 +275,8 @@ _keycloakClientSecretOrNew() {
 ##############################
 
 # Ensure the realm's aam-backend client matches the definition the given aam-services release ships: the
-# client itself, its secret, and the realm-management roles of its service account (verified afterwards).
+# client itself, its secret, and the realm-management roles of its service account and its default client
+# scopes (both verified afterwards).
 # Idempotent, and it keeps the secret of an existing client.
 # Prints the client secret. Args: realm, aam-services version
 ensureKeycloakBackendClient() {
@@ -288,6 +289,11 @@ ensureKeycloakBackendClient() {
   if ! backendServiceAccountRolesMatch "$realm" "$definition"; then
     echo "  ERROR: the realm-management roles of the aam-backend service account in realm '$realm' do not" >&2
     echo "  match the definition of aam-services $version after the import." >&2
+    return 1
+  fi
+  if ! backendClientDefaultScopesMatch "$realm" "$definition"; then
+    echo "  ERROR: the aam-backend client in realm '$realm' lacks default client scopes of the definition of" >&2
+    echo "  aam-services $version after the import (a scope the realm does not have?)." >&2
     return 1
   fi
   echo "  aam-backend client in realm '$realm' matches the definition of aam-services $version." >&2
@@ -316,6 +322,19 @@ backendServiceAccountRolesMatch() {
   mappings=$(kcApi GET "$realm/users/$userId/role-mappings/clients/$mgmtUuid") || return 1
   actual=$(jq -r '.[].name' <<<"$mappings" 2>/dev/null | sort)
   [ "$actual" = "$expected" ]
+}
+
+# Returns 0 if the aam-backend client has every default client scope of the definition (e.g. "kc-admin-api",
+# without which Keycloak 26.8.2 and later reject its Admin REST API calls). Other default scopes the client has
+# are not compared: what matters is what it lacks.
+# Args: realm, definition JSON
+backendClientDefaultScopesMatch() {
+  local realm="$1" definition="$2" clientUuid scopes
+  clientUuid=$(getKeycloakClientUuid "$realm" aam-backend) || return 1
+  scopes=$(kcApi GET "$realm/clients/$clientUuid/default-client-scopes") || return 1
+  jq -e --argjson s "$scopes" '($s | type) == "array"
+    and ([.clients[] | select(.clientId == "aam-backend") | .defaultClientScopes[]?] - [$s[].name] | length) == 0' \
+    <<<"$definition" >/dev/null 2>&1
 }
 
 # Returns 0 if the aam-backend service account has all the given (effective) realm-management roles, else 1.
@@ -448,6 +467,56 @@ ensureAccountManagerRealmManagementRoles() {
     return 1
   fi
   echo "  Added. Users with the account_manager role need to log out and back in."
+}
+
+##############################
+# kc-admin-api client scope of the "app" client
+##############################
+
+# Since Keycloak 26.8.2 the Admin REST API accepts only tokens that carry its built-in `kc-admin-api` client
+# scope. The app calls that API with the user's own token (its user account management), so the "app"
+# client needs the scope as a default scope - as an optional one it would only be in tokens the app asks
+# for it explicitly. Fresh clients get it from client_config.json.
+APP_ADMIN_API_SCOPE="kc-admin-api"
+
+# Make APP_ADMIN_API_SCOPE a default client scope of the realm's "app" client if it is not one yet
+# (idempotent). Prints nothing when nothing is missing. Args: realm, app client uuid
+ensureAppClientAdminApiScope() {
+  local realm="$1" clientUuid="$2" defaults optionals scopes scopeId
+  if ! defaults=$(kcApi GET "$realm/clients/$clientUuid/default-client-scopes") \
+    || ! optionals=$(kcApi GET "$realm/clients/$clientUuid/optional-client-scopes") \
+    || ! jq -e -n --argjson d "$defaults" --argjson o "$optionals" \
+      '($d | type) == "array" and ($o | type) == "array"' >/dev/null 2>&1; then
+    echo "  ERROR: could not read the client scopes of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if jq -e --arg s "$APP_ADMIN_API_SCOPE" 'any(.[]; .name == $s)' <<<"$defaults" >/dev/null; then
+    return 0
+  fi
+
+  # built into every realm by Keycloak 26.8.2 and later
+  if ! scopes=$(kcApi GET "$realm/client-scopes") \
+    || ! scopeId=$(jq -er --arg s "$APP_ADMIN_API_SCOPE" \
+      'if type == "array" then (map(select(.name == $s))[0].id // "") else error end' <<<"$scopes" 2>/dev/null); then
+    echo "  ERROR: could not read the client scopes of realm '$realm'."
+    return 1
+  fi
+  if [ -z "$scopeId" ]; then
+    echo "  ERROR: realm '$realm' has no '$APP_ADMIN_API_SCOPE' client scope (Keycloak older than 26.8.2?)."
+    return 1
+  fi
+
+  # a scope is either default or optional for a client
+  if jq -e --arg s "$APP_ADMIN_API_SCOPE" 'any(.[]; .name == $s)' <<<"$optionals" >/dev/null \
+    && ! kcApi DELETE "$realm/clients/$clientUuid/optional-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not remove the optional '$APP_ADMIN_API_SCOPE' scope of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if ! kcApi PUT "$realm/clients/$clientUuid/default-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not add the '$APP_ADMIN_API_SCOPE' scope to the 'app' client in realm '$realm'."
+    return 1
+  fi
+  echo "  ~ added the '$APP_ADMIN_API_SCOPE' client scope to the 'app' client of realm '$realm'"
 }
 
 ##############################

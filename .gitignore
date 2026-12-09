@@ -9,3 +9,6 @@ docker-image/dist/*
 
 # do not check in actual realm_configs
 baseConfigs/*/realm_config.json
+
+# output of scripts/measure-resources.sh: names instances and servers
+*.tsv

@@ -87,14 +87,15 @@ Conventions behind it:
   backticks would run as commands. `lib/init.sh` handles `-h` / `--help` in any position (before
   `--`) and before it loads `setup.env`, so the help works without one. Call `usage` (exit 1) on invalid
   arguments. Exceptions: `for-each-instance.sh` parses `--help` itself (`ownHelpFlag=true`), as arguments
-  after its command belong to the command; `collect-credentials.sh` / `install-dependencies.sh` don't use
-  `lib/` and check `$1` themselves.
+  after its command belong to the command; `collect-credentials.sh` / `install-dependencies.sh` /
+  `measure-resources.sh` don't use `lib/` and check `$1` themselves.
 - **Relocatable.** Build paths from `$ndbSetupDir` / `$baseDirectory` (set by `lib/init.sh` from the script's
   location), never hard-code `/var/docker` or the checkout's folder name.
 - **One instance per run.** The instance is the first positional argument, so `for-each-instance.sh` can
   pass it in front of the other arguments. Don't write your own loop over instances. (Exceptions:
-  `list-instances.sh` builds one combined table with `forEachInstance`, and `collect-credentials.sh` keeps its
-  own loop because it is meant to be copied out and run without the rest of the checkout.)
+  `list-instances.sh` builds one combined table with `forEachInstance`, and `collect-credentials.sh` /
+  `measure-resources.sh` keep their own loop because they are meant to be copied out and run without the
+  rest of the checkout.)
 - **Config and secrets** come from `requireConfig` / `getConfig` ([`lib/secrets.sh`](lib/secrets.sh)), never
   from `bws` directly. They read `setup.env` / the environment first and only fall back to Bitwarden when
   `BWS_ACCESS_TOKEN` is set, so scripts also run on servers without it. A new Bitwarden-backed key goes into
@@ -109,7 +110,7 @@ Conventions behind it:
   Pass it on to a nested script with `${skipRestartArg[@]+"${skipRestartArg[@]}"}`.
   Three deliberate exceptions: `for-each-instance.sh` must pass the flag on to the script it runs;
   `backup.sh` rejects it, since a restore is a stop / replace the data / start cycle with nothing to skip;
-  and `collect-credentials.sh` / `install-dependencies.sh` don't use `lib/` at all.
+  and `collect-credentials.sh` / `install-dependencies.sh` / `measure-resources.sh` don't use `lib/` at all.
 - **Exit code.** Exit non-zero when something failed. `for-each-instance.sh` lists those instances at the
   end, and a failure that's only printed gets lost in the output of a long run.
 - **Output.** Say what changes (`~ updated X`, `+ added X` from the `.env` helpers); print "Nothing to do"

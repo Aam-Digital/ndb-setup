@@ -14,6 +14,10 @@ All you need is a system that runs [Docker](https://www.docker.com/) and allows 
 
 The required disc space scales with the amount of data and especially images and attachments that are saved in the application.
 
+Memory is what limits how many instances a server can host: a `full-stack` instance needs about 1 GB of RAM.
+See [Resource use of full-stack instances](docs/full-stack-resource-use.md) for measured figures per service
+and how to measure your own servers.
+
 A **Keycloak server** is required for user management and login.
 See below to run the Keycloak included here in this setup sample.
 

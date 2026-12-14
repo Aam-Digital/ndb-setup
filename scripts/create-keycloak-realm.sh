@@ -136,7 +136,7 @@ if client=$(getKeycloakClientUuid "$org" app); then
   echo "Keycloak 'app' client already exists ($client), skipping creation."
 else
   echo "Creating Keycloak 'app' client..."
-  if ! client=$(kcCreate "$org/clients" "$(jq --arg url "https://$url" '.baseUrl = $url' "$ndbSetupDir/keycloak/client_config.json")"); then
+  if ! client=$(kcCreate "$org/clients" "$(jq --arg url "https://$url" '.baseUrl = $url | .redirectUris = [$url + "/*"]' "$ndbSetupDir/keycloak/client_config.json")"); then
     echo "ERROR: failed to create Keycloak 'app' client. Abort."
     exit 1
   fi
@@ -156,6 +156,7 @@ repairFailed=false
 ensureAccountManagerRealmManagementRoles "$org" || repairFailed=true
 ensureExactUsernameUserProfileAttribute "$org" || repairFailed=true
 ensureAppClientAdminApiScope "$org" "$client" || repairFailed=true
+ensureAppClientRedirectRestrictions "$org" "$client" "$url" || repairFailed=true
 
 if [ "$repairFailed" = true ]; then
   echo "Keycloak realm '$org' is configured, but a repair failed (see above)."

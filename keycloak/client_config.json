@@ -7,10 +7,10 @@
   "alwaysDisplayInConsole": false,
   "clientAuthenticatorType": "client-secret",
   "redirectUris": [
-    "*"
+    "https://REPLACE_INSTANCE_DOMAIN/*"
   ],
   "webOrigins": [
-    "*"
+    "+"
   ],
   "notBefore": 0,
   "bearerOnly": false,
@@ -27,6 +27,7 @@
     "saml.multivalued.roles": "false",
     "frontchannel.logout.session.required": "false",
     "post.logout.redirect.uris": "+",
+    "pkce.code.challenge.method": "S256",
     "oauth2.device.authorization.grant.enabled": "false",
     "backchannel.logout.revoke.offline.tokens": "false",
     "saml.server.signature.keyinfo.ext": "false",

@@ -7,7 +7,8 @@
   "alwaysDisplayInConsole": false,
   "clientAuthenticatorType": "client-secret",
   "redirectUris": [
-    "https://REPLACE_INSTANCE_DOMAIN/*"
+    "https://aam.localhost/*",
+    "http://localhost:4200/*"
   ],
   "webOrigins": [
     "+"
@@ -17,7 +18,7 @@
   "consentRequired": false,
   "standardFlowEnabled": true,
   "implicitFlowEnabled": false,
-  "directAccessGrantsEnabled": true,
+  "directAccessGrantsEnabled": false,
   "serviceAccountsEnabled": false,
   "publicClient": true,
   "frontchannelLogout": false,

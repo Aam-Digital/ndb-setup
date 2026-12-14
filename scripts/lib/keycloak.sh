@@ -557,14 +557,15 @@ ensureExactUsernameUserProfileAttribute() {
 }
 
 ##############################
-# redirect URIs / web origins / PKCE of the "app" client
+# redirect URIs / web origins / PKCE / password grant of the "app" client
 ##############################
 
-# Restrict the redirect URIs and web origins of the public "app" client to the instance's own domain and
-# require PKCE, migrating realms whose client still carries the old permissive defaults (redirectUris or
-# webOrigins "*", no PKCE). With "*" and no PKCE a crafted login link can send a user's authorization code to
-# any site and have it exchanged for the user's tokens. keycloak-js sends PKCE S256 by default, so enforcing
-# it does not change the login flow. Idempotent: a client already narrowed is left untouched.
+# Restrict the redirect URIs and web origins of the public "app" client to the instance's own domain,
+# require PKCE and turn off the password grant, migrating realms whose client still carries the old
+# permissive defaults. With "*" and no PKCE a crafted login link can send a user's authorization code to any
+# site and have it exchanged for the user's tokens. keycloak-js sends PKCE S256 by default and the app never
+# uses the password grant, so the login flow does not change. Idempotent: redirect URIs and web origins
+# already narrowed are left untouched.
 # NB: only the primary "<org>.<domain>" is set. An instance also served under extra or custom domains needs
 # those added to redirectUris by hand (its original "*" allowed any of them).
 # Args: realm, app client uuid, instance domain (e.g. demo.aam-digital.com)
@@ -581,6 +582,7 @@ ensureAppClientRedirectRestrictions() {
     | (if (.webOrigins // []) | index("*") then .webOrigins = ["+"] else . end)
     | (if (.attributes["pkce.code.challenge.method"] // "") == "" then
          .attributes["pkce.code.challenge.method"] = "S256" else . end)
+    | .directAccessGrantsEnabled = false
   ' <<<"$client") || return 1
 
   if [ "$(jq -S . <<<"$client")" = "$(jq -S . <<<"$updated")" ]; then
@@ -595,5 +597,5 @@ ensureAppClientRedirectRestrictions() {
     echo "  ERROR: could not update the 'app' client of realm '$realm'."
     return 1
   fi
-  echo "  ~ restricted redirect URIs / web origins and enabled PKCE on the 'app' client of realm '$realm'"
+  echo "  ~ secured the 'app' client of realm '$realm' (redirect URIs, web origins, PKCE, password grant)"
 }

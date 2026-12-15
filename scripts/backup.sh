@@ -122,14 +122,14 @@ existingBackups() {
   done
 }
 
+# hasSpaceForBackup <size of the latest backup in KiB>
 # Whether BACKUP_DIR's disk has room for another backup: free space (KiB) >= twice the size of the latest
 # backup (the unencrypted archive and the encrypted one exist side by side while encrypting), +10% for growth,
 # plus a reserve of 5% of the disk (which can be the one the live CouchDB data is on).
-# Without an earlier backup there is nothing to estimate from, so it's taken as enough.
+# Without an earlier backup (empty size) there is nothing to estimate from, so it's taken as enough.
 hasSpaceForBackup() {
-  local latest="$1" latestKb availKb totalKb neededKb
-  [ -n "$latest" ] && [ -f "$latest" ] || return 0
-  latestKb=$(du -k -- "$latest" | cut -f1)
+  local latestKb="$1" availKb totalKb neededKb
+  [ -n "$latestKb" ] || return 0
   read -r totalKb availKb < <(df -Pk -- "$backupRoot" | awk 'NR==2 {print $2, $4}')
   [[ "$availKb" =~ ^[0-9]+$ ]] || return 0 # can't tell, let tar / gpg fail if it really is full
   neededKb=$(( latestKb * 2 * 11 / 10 + totalKb / 20 ))
@@ -139,10 +139,16 @@ hasSpaceForBackup() {
   fi
 }
 
-# Days since the epoch of a backup file's date (from its name), empty if the name is no valid date.
+# Calendar day number of a backup file's date (from its name), or of a YYYYMMDD date; fails if it is no
+# valid date. Both are read as UTC midnight, so differences are whole calendar days in any time zone.
 backupDay() {
   local s
-  s=$(date -d "$(basename "$1" .tar.gz.gpg)" +%s 2>/dev/null) && echo $(( s / 86400 ))
+  s=$(date -u -d "$(basename "$1" .tar.gz.gpg)" +%s 2>/dev/null) && echo $(( s / 86400 ))
+}
+
+# Calendar day number of today (the local date), comparable to backupDay.
+todayDay() {
+  backupDay "$(date +%Y%m%d)"
 }
 
 # Prints the backup to delete first when space is short, out of those older than the retention period of
@@ -154,7 +160,7 @@ backupToThinOut() {
   local retentionDays="$1"
   local backups days i today f d bestI="" bestGap=0 bestAge=1 gap age
   mapfile -t backups < <(existingBackups)
-  today=$(( $(date +%s) / 86400 ))
+  today=$(todayDay)
   days=()
   for f in "${backups[@]}"; do
     # not a valid date (not made by this script): treat it as today, so it is never picked
@@ -180,21 +186,25 @@ backupToThinOut() {
 # Makes room for a new backup by deleting the least useful backup older than the retention period of $1
 # days (see backupToThinOut), one at a time. Fails if there still isn't enough room.
 makeSpaceForBackup() {
-  local retentionDays="$1" backups latest victim
+  local retentionDays="$1" backups latestKb="" victim
+  # the size estimate is taken before thinning: it must not change (or vanish) as backups get deleted
+  mapfile -t backups < <(existingBackups)
+  [ "${#backups[@]}" -eq 0 ] || latestKb=$(du -k -- "${backups[${#backups[@]} - 1]}" | cut -f1)
   while true; do
     mapfile -t backups < <(existingBackups)
-    latest=""
-    [ "${#backups[@]}" -eq 0 ] || latest="${backups[${#backups[@]} - 1]}"
-    hasSpaceForBackup "$latest" && return 0
+    hasSpaceForBackup "$latestKb" && return 0
     victim=$(backupToThinOut "$retentionDays")
     if [ -z "$victim" ]; then
-      echo "ERROR: not enough space for today's backup, and the ${#backups[@]} backup(s) left are all within the"
-      echo "  retention period of $retentionDays days, which are not deleted. No backup created!"
+      echo "ERROR: not enough space for today's backup, and no backup left that may be deleted for it"
+      echo "  (${#backups[@]} left, all within the retention period of $retentionDays days). No backup created!"
       echo "  Enlarge the disk or free up space for $backupRoot."
       return 1
     fi
     echo "  Removing backup $(basename "$victim") to make room ..."
-    rm -f -- "$victim"
+    if ! rm -f -- "$victim"; then
+      echo "ERROR: removing $victim failed. No backup created!"
+      return 1
+    fi
   done
 }
 
@@ -206,7 +216,7 @@ backupsToDelete() {
   local retentionDays="$1" keepMonthly="$2"
   local backups i f day month lastMonth="" months=0 today
   mapfile -t backups < <(existingBackups)
-  today=$(( $(date +%s) / 86400 ))
+  today=$(todayDay)
   local -A keepSet=()
   for ((i = ${#backups[@]} - 1; i >= 0; i--)); do # newest first
     f="${backups[$i]}"
@@ -231,14 +241,15 @@ backupsToDelete() {
 
 createBackup() {
   local keep="${BACKUP_RETENTION_DAYS:-30}" keepMonthly=6
-  if [[ ! "$keep" =~ ^[1-9][0-9]*$ ]]; then
+  # at most 5 digits: anything larger is no sensible number of days / months, and would break the comparisons
+  if [[ ! "$keep" =~ ^[0-9]{1,5}$ ]] || [ "$keep" -eq 0 ]; then
     echo "ERROR: BACKUP_RETENTION_DAYS in setup.env must be a number of days, not '$keep'."
     exit 1
   fi
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --keep) keep="${2:-}"; [[ "$keep" =~ ^[1-9][0-9]*$ ]] || usage; shift 2 ;;
-      --keep-monthly) keepMonthly="${2:-}"; [[ "$keepMonthly" =~ ^[0-9]+$ ]] || usage; shift 2 ;;
+      --keep) keep="${2:-}"; [[ "$keep" =~ ^[0-9]{1,5}$ ]] && [ "$keep" -gt 0 ] || usage; shift 2 ;;
+      --keep-monthly) keepMonthly="${2:-}"; [[ "$keepMonthly" =~ ^[0-9]{1,5}$ ]] || usage; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -277,7 +288,11 @@ createBackup() {
   mapfile -t old < <(backupsToDelete "$keep" "$keepMonthly")
   if [ "${#old[@]}" -gt 0 ]; then
     echo "Removing ${#old[@]} old backup(s) ..."
-    rm -f -- "${old[@]}"
+    if ! rm -f -- "${old[@]}"; then
+      # today's backup is fine and stays; the next run retries the cleanup
+      echo "ERROR: Backup created, but removing old backups failed."
+      exit 1
+    fi
   fi
   echo "Backup created."
 }

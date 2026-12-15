@@ -5,12 +5,18 @@ System backups: encrypted archives of the whole base directory (all instances, a
 BACKUP_DIR, one per day ("YYYYMMDD.tar.gz.gpg"), encrypted with BACKUP_PASSPHRASE (both from setup.env).
 
 Usage:
-  ./backup.sh [create] [--keep <n>]      create today's backup, keep the newest <n> (default 14); for cron
+  ./backup.sh [create] [--keep <n>]      create today's backup, keep the newest <n> (default 30); for cron
   ./backup.sh list                       list the available backups
   ./backup.sh restore [<date> [<instance>]]
       unpack the backup of <date> (YYYYMMDD) next to the instances, and if an instance is given (or chosen
       when asked), replace that instance's CouchDB data with the backed-up one and restart it. Only the
       CouchDB data is restored, not its .env or config. The replaced data is kept next to it.
+
+Low disk space: before creating a backup, it checks that BACKUP_DIR's disk has room for it (twice the
+size of the latest backup, as the archive and its encrypted copy exist side by side for a moment, plus a
+reserve of 5% of the disk, which may also hold the live databases). If not, it thins out the older backups:
+it keeps the oldest and the newest and deletes the second-oldest, one at a time, until there is room. If even
+that is not enough, it creates no backup and exits with an error (nothing more is deleted).
 
 Doesn't accept --skip-restart: a restore has to stop and start the instance.
 EOF
@@ -42,8 +48,52 @@ fi
 # create
 ##############################
 
+# The existing backups, oldest first (the names are dates, so the glob's order is the chronological one).
+existingBackups() {
+  local f
+  for f in "$backupRoot"/*.tar.gz.gpg; do
+    [ -f "$f" ] && echo "$f"
+  done
+}
+
+# Whether BACKUP_DIR's disk has room for another backup: free space (KiB) >= twice the size of the latest
+# backup (the unencrypted archive and the encrypted one exist side by side while encrypting), +10% for growth,
+# plus a reserve of 5% of the disk (which can be the one the live CouchDB data is on).
+# Without an earlier backup there is nothing to estimate from, so it's taken as enough.
+hasSpaceForBackup() {
+  local latest="$1" latestKb availKb totalKb neededKb
+  [ -n "$latest" ] && [ -f "$latest" ] || return 0
+  latestKb=$(du -k -- "$latest" | cut -f1)
+  read -r totalKb availKb < <(df -Pk -- "$backupRoot" | awk 'NR==2 {print $2, $4}')
+  [[ "$availKb" =~ ^[0-9]+$ ]] || return 0 # can't tell, let tar / gpg fail if it really is full
+  neededKb=$(( latestKb * 2 * 11 / 10 + totalKb / 20 ))
+  if [ "$availKb" -lt "$neededKb" ]; then
+    echo "Not enough free space in $backupRoot: $((availKb / 1024)) MiB free, about $((neededKb / 1024)) MiB needed."
+    return 1
+  fi
+}
+
+# Makes room for a new backup by deleting the second-oldest backup, one at a time, so the oldest one (the
+# longest look back) and the newest ones stay. Never goes below two backups (oldest and newest).
+# Fails if there still isn't enough room.
+makeSpaceForBackup() {
+  local backups latest
+  while true; do
+    mapfile -t backups < <(existingBackups)
+    latest=""
+    [ "${#backups[@]}" -eq 0 ] || latest="${backups[${#backups[@]} - 1]}"
+    hasSpaceForBackup "$latest" && return 0
+    if [ "${#backups[@]}" -le 2 ]; then
+      echo "ERROR: still not enough space with only ${#backups[@]} backup(s) left. No backup created; free up space in $backupRoot."
+      return 1
+    fi
+    echo "  Removing backup $(basename "${backups[1]}") (second-oldest) to make room ..."
+    rm -f -- "${backups[1]}"
+  done
+}
+
 createBackup() {
-  local keep=14
+  local keep=30
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keep) keep="${2:-}"; [[ "$keep" =~ ^[1-9][0-9]*$ ]] || usage; shift 2 ;;
@@ -52,6 +102,7 @@ createBackup() {
   done
 
   mkdir -p "$backupRoot" || exit 1
+  makeSpaceForBackup || exit 1
   local target
   target="$backupRoot/$(date +%Y%m%d)"
   echo "Creating backup $target.tar.gz.gpg ($(date '+%Y-%m-%d %H:%M:%S')) ..."
@@ -78,11 +129,11 @@ createBackup() {
   chown root:root "$target.tar.gz.gpg" 2>/dev/null
 
   # delete older backups, keeping the newest $keep
-  local old
-  old=$(ls -1t "$backupRoot"/*.tar.gz.gpg 2>/dev/null | tail -n +"$((keep + 1))")
-  if [ -n "$old" ]; then
-    echo "Removing $(echo "$old" | wc -l) old backup(s) ..."
-    echo "$old" | while IFS= read -r f; do rm -f -- "$f"; done
+  local backups
+  mapfile -t backups < <(existingBackups)
+  if [ "${#backups[@]}" -gt "$keep" ]; then
+    echo "Removing $(( ${#backups[@]} - keep )) old backup(s) ..."
+    rm -f -- "${backups[@]:0:${#backups[@]} - keep}"
   fi
   echo "Backup created."
 }

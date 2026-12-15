@@ -312,10 +312,13 @@ the whole base directory (all instances and this checkout), one per day. Set `BA
 archives go) and `BACKUP_PASSPHRASE` (to encrypt them) in `setup.env`, then:
 
 ```bash
-./scripts/backup.sh                          # create today's backup (keeps the newest 14; --keep <n>)
+./scripts/backup.sh                          # create today's backup (keeps the newest 30; --keep <n>)
 ./scripts/backup.sh list                     # list the available backups
 ./scripts/backup.sh restore 20260101 acme    # restore acme's CouchDB data from that day's backup
 ```
+
+If the disk runs low, the script first deletes the second-oldest backups (keeping the oldest and the newest)
+until a new one fits, and skips the backup with an error if it still doesn't (see `--help`).
 
 (Not to be confused with the *rollback copies* like `.env.rollback-<timestamp>`, which scripts save next to a
 file before changing it; `scripts/prune-rollback-copies.sh` deletes those.)

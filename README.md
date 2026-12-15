@@ -317,8 +317,9 @@ archives go) and `BACKUP_PASSPHRASE` (to encrypt them) in `setup.env`, then:
 ./scripts/backup.sh restore 20260101 acme    # restore acme's CouchDB data from that day's backup
 ```
 
-If the disk runs low, the script first deletes the second-oldest backups (keeping the oldest and the newest)
-until a new one fits, and skips the backup with an error if it still doesn't (see `--help`).
+If the disk runs low, the script first thins out the backups until a new one fits, deleting those that are
+least missed (recent days stay dense, older checkpoints get spread out; the newest and oldest are kept), and
+skips the backup with an error if it still doesn't fit (see `--help`).
 
 (Not to be confused with the *rollback copies* like `.env.rollback-<timestamp>`, which scripts save next to a
 file before changing it; `scripts/prune-rollback-copies.sh` deletes those.)

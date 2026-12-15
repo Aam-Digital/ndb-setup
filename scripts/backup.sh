@@ -19,9 +19,11 @@ Usage:
 
 Low disk space: before creating a backup, it checks that BACKUP_DIR's disk has room for it (twice the
 size of the latest backup, as the archive and its encrypted copy exist side by side for a moment, plus a
-reserve of 5% of the disk, which may also hold the live databases). If not, it thins out the older backups:
-it keeps the oldest and the newest and deletes the second-oldest, one at a time, until there is room. If even
-that is not enough, it creates no backup and exits with an error (nothing more is deleted).
+reserve of 5% of the disk, which may also hold the live databases). If not, it deletes backups one at a
+time until there is room, always the one that is least missed: the one whose removal leaves the smallest gap
+between its neighbours, relative to how old it is. So recent days stay dense and older ones get spread out
+(a missing day a month ago matters less than a missing week half a year ago). The newest and the oldest
+backup are never deleted; if even that is not enough, it creates no backup and exits with an error.
 
 Doesn't accept --skip-restart: a restore has to stop and start the instance.
 EOF
@@ -79,22 +81,49 @@ hasSpaceForBackup() {
   fi
 }
 
-# Makes room for a new backup by deleting the second-oldest backup, one at a time, so the oldest one (the
-# longest look back) and the newest ones stay. Never goes below two backups (oldest and newest).
-# Fails if there still isn't enough room.
+# Prints the backup to delete first when space is short (nothing if there are fewer than 3): of all but the
+# newest and the oldest, the one with the smallest (gap its removal would leave) / (its age), both in days.
+# Deleting by that ratio thins the backups towards a spacing that grows with age (roughly logarithmic):
+# with daily backups, the oldest dailies go first, then every other one of them, and so on, while the
+# long-range checkpoints (monthlies, the oldest) stay as long as possible. Ties: the older one goes.
+backupToThinOut() {
+  local backups days i today f bestI="" bestGap=0 bestAge=1 gap age
+  mapfile -t backups < <(existingBackups)
+  [ "${#backups[@]}" -ge 3 ] || return 0
+  today=$(( $(date +%s) / 86400 ))
+  days=()
+  for f in "${backups[@]}"; do
+    # not a valid date: treat it as today, so it is never the one picked (age 0 -> skipped below)
+    days+=("$(( $(date -d "$(basename "$f" .tar.gz.gpg)" +%s 2>/dev/null || date +%s) / 86400 ))")
+  done
+  for ((i = 1; i < ${#backups[@]} - 1; i++)); do
+    gap=$(( days[i + 1] - days[i - 1] ))
+    age=$(( today - days[i] ))
+    [ "$age" -gt 0 ] || continue
+    # gap / age < bestGap / bestAge, without floating point; "<" keeps the older one on a tie
+    if [ -z "$bestI" ] || [ $(( gap * bestAge )) -lt $(( bestGap * age )) ]; then
+      bestI=$i bestGap=$gap bestAge=$age
+    fi
+  done
+  [ -z "$bestI" ] || echo "${backups[$bestI]}"
+}
+
+# Makes room for a new backup by deleting the least useful backup (see backupToThinOut), one at a time.
+# Never deletes the newest or the oldest one. Fails if there still isn't enough room.
 makeSpaceForBackup() {
-  local backups latest
+  local backups latest victim
   while true; do
     mapfile -t backups < <(existingBackups)
     latest=""
     [ "${#backups[@]}" -eq 0 ] || latest="${backups[${#backups[@]} - 1]}"
     hasSpaceForBackup "$latest" && return 0
-    if [ "${#backups[@]}" -le 2 ]; then
+    victim=$(backupToThinOut)
+    if [ -z "$victim" ]; then
       echo "ERROR: still not enough space with only ${#backups[@]} backup(s) left. No backup created; free up space in $backupRoot."
       return 1
     fi
-    echo "  Removing backup $(basename "${backups[1]}") (second-oldest) to make room ..."
-    rm -f -- "${backups[1]}"
+    echo "  Removing backup $(basename "$victim") to make room ..."
+    rm -f -- "$victim"
   done
 }
 

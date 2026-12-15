@@ -75,8 +75,10 @@ declare -A seen_proj
 ids=$(docker ps -q --no-trunc) || { echo "docker ps failed" >&2; exit 1; }
 for id in $ids; do
   # "|", not a tab: read collapses consecutive tabs, so a standalone container's empty labels would shift the fields
-  IFS='|' read -r name started project service wdir memlimit < <(docker inspect --format \
-    '{{.Name}}|{{.State.StartedAt}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{.HostConfig.Memory}}' "$id")
+  info=$(docker inspect --format \
+    '{{.Name}}|{{.State.StartedAt}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{.HostConfig.Memory}}' "$id") \
+    || continue # removed since docker ps
+  IFS='|' read -r name started project service wdir memlimit <<<"$info"
   [[ -z $project ]] && project="(none)" && service=${name#/}
   up=$(( now - $(date -d "$started" +%s) ))
   cs=$(cpu_sec "$id")

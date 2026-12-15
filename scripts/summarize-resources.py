@@ -40,7 +40,9 @@ for f in sys.argv[1:]:
         elif c[0] == "D" and c[1] != "host":
             data[(c[1], c[2])] = [num(x) for x in c[3:6]]
 
-inst = [x for x in conts if x["service"] in ROLES]
+# a standalone container ("(none)") named like a role is still a shared one
+is_inst = lambda x: x["service"] in ROLES and x["project"] != "(none)"
+inst = [x for x in conts if is_inst(x)]
 print(f"hosts: {len(hosts)}   instance containers: {len(inst)}   other containers: {len(conts)-len(inst)}")
 if peak_from_cur:
     print(f"WARNING: {peak_from_cur} containers report no peak memory; their current memory is counted as peak (a lower bound)")
@@ -92,5 +94,5 @@ print("\n## Hosts")
 for h in hosts: print("  " + "  ".join(h[1:]))
 print("\n## Shared / non-instance containers (per host)")
 for x in conts:
-    if x["service"] not in ROLES:
+    if not is_inst(x):
         print(f"  {x['host']:<20}{x['service']:<28}peak {x['peak'] or 0:>6.0f} MB  cpu {x['cpu'] or 0:.3f}")

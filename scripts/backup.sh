@@ -5,13 +5,12 @@ System backups: encrypted archives of the whole base directory (all instances, a
 BACKUP_DIR, one per day ("YYYYMMDD.tar.gz.gpg"), encrypted with BACKUP_PASSPHRASE (both from setup.env).
 
 Usage:
-  ./backup.sh [create] [--keep <days>] [--keep-weekly <n>] [--keep-monthly <n>]
+  ./backup.sh [create] [--keep <days>] [--keep-monthly <n>]
       create today's backup and delete the old ones that aren't kept (for cron). Kept are:
         - every backup of the last <days> days: the promised rolling retention, which is never cut short
           (--keep, else BACKUP_RETENTION_DAYS from setup.env, default 30)
-        - the latest backup of each of the last <n> weeks that have one (--keep-weekly, default 6)
         - the latest backup of each of the last <n> months that have one (--keep-monthly, default 6)
-      A backup can count for several of these. 0 turns off weekly / monthly backups.
+      A backup can count for both. --keep-monthly 0 keeps only the retention period.
   ./backup.sh list                       list the available backups
   ./backup.sh restore [<date> [<instance>]]
       unpack the backup of <date> (YYYYMMDD) next to the instances, and if an instance is given (or chosen
@@ -20,8 +19,8 @@ Usage:
 
 Low disk space: before creating a backup, it checks that BACKUP_DIR's disk has room for it (twice the
 size of the latest backup, as the archive and its encrypted copy exist side by side for a moment, plus a
-reserve of 5% of the disk, which may also hold the live databases). If not, it deletes the extra weekly /
-monthly backups (older than the retention period) one at a time until there is room, always the one that is
+reserve of 5% of the disk, which may also hold the live databases). If not, it deletes the extra monthly
+backups (older than the retention period) one at a time until there is room, always the one that is
 least missed: the one whose removal leaves the smallest gap between its neighbours, relative to how old it
 is, so the remaining ones stay spread out (the oldest goes last). Backups within the retention period are
 never deleted for space: if there still is no room, it creates no backup and exits with an error, and the
@@ -143,13 +142,12 @@ makeSpaceForBackup() {
 }
 
 # Prints the backups (paths) to delete: all but those of the last $1 days (the retention period; of age
-# <= $1, so today's and $1 full days before it), the latest of each of the last $2 weeks (ISO weeks) and the
-# latest of each of the last $3 months, by the date in the file name.
-# Like restic's --keep-daily/--keep-weekly/--keep-monthly: the latest backup of a period represents it, so in
-# the running week / month that one changes daily, but once the period is over it stays the same.
+# <= $1, so today's and $1 full days before it) and the latest of each of the last $2 months, by the date in
+# the file name. Like restic's --keep-monthly: the latest backup of a month represents it, so in the running
+# month that one changes daily, but once the month is over it stays the same.
 backupsToDelete() {
-  local retentionDays="$1" keepWeekly="$2" keepMonthly="$3"
-  local backups i f day week month lastWeek="" lastMonth="" weeks=0 months=0 today
+  local retentionDays="$1" keepMonthly="$2"
+  local backups i f day month lastMonth="" months=0 today
   mapfile -t backups < <(existingBackups)
   today=$(( $(date +%s) / 86400 ))
   local -A keepSet=()
@@ -157,16 +155,12 @@ backupsToDelete() {
     f="${backups[$i]}"
     day=$(basename "$f" .tar.gz.gpg)
     # not a valid date (e.g. 20261399): not made by this script, leave it alone
-    if ! week=$(date -d "$day" +%G-%V 2>/dev/null) || ! month=$(date -d "$day" +%Y-%m 2>/dev/null); then
+    if ! month=$(date -d "$day" +%Y-%m 2>/dev/null); then
       keepSet[$f]=1
       continue
     fi
     if [ $(( today - $(backupDay "$f") )) -le "$retentionDays" ]; then
       keepSet[$f]=1
-    fi
-    if [ "$week" != "$lastWeek" ]; then
-      lastWeek="$week"
-      if [ "$weeks" -lt "$keepWeekly" ]; then keepSet[$f]=1; weeks=$((weeks + 1)); fi
     fi
     if [ "$month" != "$lastMonth" ]; then
       lastMonth="$month"
@@ -179,7 +173,7 @@ backupsToDelete() {
 }
 
 createBackup() {
-  local keep="${BACKUP_RETENTION_DAYS:-30}" keepWeekly=6 keepMonthly=6
+  local keep="${BACKUP_RETENTION_DAYS:-30}" keepMonthly=6
   if [[ ! "$keep" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: BACKUP_RETENTION_DAYS in setup.env must be a number of days, not '$keep'."
     exit 1
@@ -187,7 +181,6 @@ createBackup() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keep) keep="${2:-}"; [[ "$keep" =~ ^[1-9][0-9]*$ ]] || usage; shift 2 ;;
-      --keep-weekly) keepWeekly="${2:-}"; [[ "$keepWeekly" =~ ^[0-9]+$ ]] || usage; shift 2 ;;
       --keep-monthly) keepMonthly="${2:-}"; [[ "$keepMonthly" =~ ^[0-9]+$ ]] || usage; shift 2 ;;
       *) usage ;;
     esac
@@ -221,7 +214,7 @@ createBackup() {
   chown root:root "$target.tar.gz.gpg" 2>/dev/null
 
   local old
-  mapfile -t old < <(backupsToDelete "$keep" "$keepWeekly" "$keepMonthly")
+  mapfile -t old < <(backupsToDelete "$keep" "$keepMonthly")
   if [ "${#old[@]}" -gt 0 ]; then
     echo "Removing ${#old[@]} old backup(s) ..."
     rm -f -- "${old[@]}"

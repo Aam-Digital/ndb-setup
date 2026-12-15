@@ -21,6 +21,9 @@ Re-running it on an existing instance reuses the realm and repairs what older re
     lose (see keycloak/README.md)
   - the "kc-admin-api" default client scope of the "app" client, without which Keycloak 26.8.2 and later
     reject the app's user account management (logged-in users may have to log in again)
+  - the "app" client's login security: redirect URIs / web origins still "*" are limited to the instance's
+    own domain, PKCE S256 is required and the password grant is turned off. An instance also served under
+    other domains needs them added to the "app" client again by hand.
 It refuses to create a new realm for an instance that was already set up, or to repoint an instance that uses
 another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
@@ -51,7 +54,9 @@ if [ -z "$(getVar "$path/.env" INSTANCE_NAME)" ]; then
   echo "ERROR: INSTANCE_NAME not set in $path/.env. Abort."
   exit 1
 fi
-url=$org.$DOMAIN
+# the domain the instance is served under; instances created before INSTANCE_DOMAIN existed use DOMAIN
+instanceDomain=$(getVar "$path/.env" INSTANCE_DOMAIN)
+url=$org.${instanceDomain:-$DOMAIN}
 
 locale="${2:-}"
 baseConfig="${3:-}"

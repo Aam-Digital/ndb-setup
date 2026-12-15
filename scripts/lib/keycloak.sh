@@ -580,8 +580,7 @@ ensureAppClientRedirectRestrictions() {
   updated=$(jq --arg url "https://$domain" '
     (if (.redirectUris // []) | index("*") then .redirectUris = [$url + "/*"] else . end)
     | (if (.webOrigins // []) | index("*") then .webOrigins = ["+"] else . end)
-    | (if (.attributes["pkce.code.challenge.method"] // "") == "" then
-         .attributes["pkce.code.challenge.method"] = "S256" else . end)
+    | .attributes["pkce.code.challenge.method"] = "S256"
     | .directAccessGrantsEnabled = false
   ' <<<"$client") || return 1
 

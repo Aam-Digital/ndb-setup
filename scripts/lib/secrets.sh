@@ -25,6 +25,22 @@ _isBwsBackedKey() {
   esac
 }
 
+# install-dependencies.sh installs bws with cargo into ~/.cargo/bin, which only login shells have on their
+# PATH (via ~/.cargo/env). Cron jobs (e.g. backup.sh), sudo and other non-login shells don't, so look there
+# too: in the current user's home, and in root's (where it is installed on servers set up as root).
+_findBws() {
+  command -v bws &>/dev/null && return 0
+  local dir
+  for dir in "${HOME:-}/.cargo/bin" /root/.cargo/bin; do
+    if [ -x "$dir/bws" ]; then
+      PATH="$PATH:$dir"
+      export PATH
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Point the bws CLI at the EU vault, once per process (no-op without a token).
 _bwsServerConfigured=false
 _ensureBwsServer() {
@@ -48,6 +64,7 @@ getConfig() {
 
   # 2) Bitwarden Secrets Manager (optional)
   if [ -n "${BWS_ACCESS_TOKEN:-}" ] && _isBwsBackedKey "$key"; then
+    _findBws
     if ! command -v bws &>/dev/null; then
       echo "WARNING: BWS_ACCESS_TOKEN is set but the bws CLI is not installed (see install-dependencies.sh), cannot load '$key' from Bitwarden." >&2
       return 1

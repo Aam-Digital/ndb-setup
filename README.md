@@ -312,10 +312,19 @@ the whole base directory (all instances and this checkout), one per day. Set `BA
 archives go) and `BACKUP_PASSPHRASE` (to encrypt them) in `setup.env`, then:
 
 ```bash
-./scripts/backup.sh                          # create today's backup (keeps the newest 14; --keep <n>)
+./scripts/backup.sh                          # create today's backup (keeps all of the last 30 days, and 6 monthly)
 ./scripts/backup.sh list                     # list the available backups
 ./scripts/backup.sh restore 20260101 acme    # restore acme's CouchDB data from that day's backup
 ```
+
+The retention period (`BACKUP_RETENTION_DAYS` in `setup.env`, default 30 days) is what we promise customers: backups
+within it are never deleted, not even when the disk runs low. Then the script only thins out the extra monthly
+backups, and if a new backup still doesn't fit, it skips it with an error (see `--help`).
+
+Failing or missed backups are reported by Sentry when `SENTRY_DSN_BACKUP` is configured (in Bitwarden, or in
+`setup.env`): each run checks in with the shared Sentry cron monitor `server-backup`, as an environment named after
+the server. Set up an alert for that monitor in Sentry to get notified. When a server is taken out of service,
+delete its environment in the monitor.
 
 (Not to be confused with the *rollback copies* like `.env.rollback-<timestamp>`, which scripts save next to a
 file before changing it; `scripts/prune-rollback-copies.sh` deletes those.)

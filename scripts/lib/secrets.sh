@@ -25,13 +25,14 @@ _isBwsBackedKey() {
   esac
 }
 
-# install-dependencies.sh installs bws with cargo into ~/.cargo/bin, which only login shells have on their
-# PATH (via ~/.cargo/env). Cron jobs (e.g. backup.sh), sudo and other non-login shells don't, so look there
-# too: in the current user's home, and in root's (where it is installed on servers set up as root).
+# Cron jobs (e.g. backup.sh), sudo and other non-login shells have a minimal PATH, without the places bws is
+# usually installed in, so look there too: /usr/local/bin (a manual install), and ~/.cargo/bin of the current
+# user and of root (where install-dependencies.sh's `cargo install` puts it; only login shells have that on
+# their PATH, via ~/.cargo/env).
 _findBws() {
   command -v bws &>/dev/null && return 0
   local dir
-  for dir in "${HOME:-}/.cargo/bin" /root/.cargo/bin; do
+  for dir in /usr/local/bin "${HOME:-}/.cargo/bin" /root/.cargo/bin; do
     if [ -x "$dir/bws" ]; then
       PATH="$PATH:$dir"
       export PATH

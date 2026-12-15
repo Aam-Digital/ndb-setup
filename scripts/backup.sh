@@ -5,9 +5,10 @@ System backups: encrypted archives of the whole base directory (all instances, a
 BACKUP_DIR, one per day ("YYYYMMDD.tar.gz.gpg"), encrypted with BACKUP_PASSPHRASE (both from setup.env).
 
 Usage:
-  ./backup.sh [create] [--keep <n>] [--keep-weekly <n>] [--keep-monthly <n>]
+  ./backup.sh [create] [--keep <days>] [--keep-weekly <n>] [--keep-monthly <n>]
       create today's backup and delete the old ones that aren't kept (for cron). Kept are:
-        - the newest <n> backups (--keep, default 30, i.e. the last 30 days of daily backups)
+        - every backup of the last <days> days: the promised rolling retention, which is never cut short
+          (--keep, else BACKUP_RETENTION_DAYS from setup.env, default 30)
         - the latest backup of each of the last <n> weeks that have one (--keep-weekly, default 6)
         - the latest backup of each of the last <n> months that have one (--keep-monthly, default 6)
       A backup can count for several of these. 0 turns off weekly / monthly backups.
@@ -19,11 +20,12 @@ Usage:
 
 Low disk space: before creating a backup, it checks that BACKUP_DIR's disk has room for it (twice the
 size of the latest backup, as the archive and its encrypted copy exist side by side for a moment, plus a
-reserve of 5% of the disk, which may also hold the live databases). If not, it deletes backups one at a
-time until there is room, always the one that is least missed: the one whose removal leaves the smallest gap
-between its neighbours, relative to how old it is. So recent days stay dense and older ones get spread out
-(a missing day a month ago matters less than a missing week half a year ago). The newest and the oldest
-backup are never deleted; if even that is not enough, it creates no backup and exits with an error.
+reserve of 5% of the disk, which may also hold the live databases). If not, it deletes the extra weekly /
+monthly backups (older than the retention period) one at a time until there is room, always the one that is
+least missed: the one whose removal leaves the smallest gap between its neighbours, relative to how old it
+is, so the remaining ones stay spread out (the oldest goes last). Backups within the retention period are
+never deleted for space: if there still is no room, it creates no backup and exits with an error, and the
+disk has to be enlarged or cleaned up by hand.
 
 Doesn't accept --skip-restart: a restore has to stop and start the instance.
 EOF
@@ -81,45 +83,58 @@ hasSpaceForBackup() {
   fi
 }
 
-# Prints the backup to delete first when space is short (nothing if there are fewer than 3): of all but the
-# newest and the oldest, the one with the smallest (gap its removal would leave) / (its age), both in days.
-# Deleting by that ratio thins the backups towards a spacing that grows with age (roughly logarithmic):
-# with daily backups, the oldest dailies go first, then every other one of them, and so on, while the
-# long-range checkpoints (monthlies, the oldest) stay as long as possible. Ties: the older one goes.
+# Days since the epoch of a backup file's date (from its name), empty if the name is no valid date.
+backupDay() {
+  local s
+  s=$(date -d "$(basename "$1" .tar.gz.gpg)" +%s 2>/dev/null) && echo $(( s / 86400 ))
+}
+
+# Prints the backup to delete first when space is short, out of those older than the retention period of
+# $1 days (nothing if there are none): the one with the smallest (gap its removal would leave) / (its age),
+# both in days. Deleting by that ratio keeps the remaining long-range checkpoints spread out, with a spacing
+# that grows with age (roughly logarithmic). The oldest backup has no older neighbour, so it is only picked
+# once it is the last one left. Ties: the older one goes.
 backupToThinOut() {
-  local backups days i today f bestI="" bestGap=0 bestAge=1 gap age
+  local retentionDays="$1"
+  local backups days i today f d bestI="" bestGap=0 bestAge=1 gap age
   mapfile -t backups < <(existingBackups)
-  [ "${#backups[@]}" -ge 3 ] || return 0
   today=$(( $(date +%s) / 86400 ))
   days=()
   for f in "${backups[@]}"; do
-    # not a valid date: treat it as today, so it is never the one picked (age 0 -> skipped below)
-    days+=("$(( $(date -d "$(basename "$f" .tar.gz.gpg)" +%s 2>/dev/null || date +%s) / 86400 ))")
+    # not a valid date (not made by this script): treat it as today, so it is never picked
+    d=$(backupDay "$f") || d="$today"
+    days+=("${d:-$today}")
   done
-  for ((i = 1; i < ${#backups[@]} - 1; i++)); do
-    gap=$(( days[i + 1] - days[i - 1] ))
+  local oldestExtra=""
+  for ((i = 0; i < ${#backups[@]}; i++)); do
     age=$(( today - days[i] ))
-    [ "$age" -gt 0 ] || continue
+    [ "$age" -gt "$retentionDays" ] || continue # within the promised retention: never deleted for space
+    [ -n "$oldestExtra" ] || oldestExtra=$i
+    [ "$i" -gt 0 ] && [ "$i" -lt $(( ${#backups[@]} - 1 )) ] || continue
+    gap=$(( days[i + 1] - days[i - 1] ))
     # gap / age < bestGap / bestAge, without floating point; "<" keeps the older one on a tie
     if [ -z "$bestI" ] || [ $(( gap * bestAge )) -lt $(( bestGap * age )) ]; then
       bestI=$i bestGap=$gap bestAge=$age
     fi
   done
+  [ -n "$bestI" ] || bestI="$oldestExtra"
   [ -z "$bestI" ] || echo "${backups[$bestI]}"
 }
 
-# Makes room for a new backup by deleting the least useful backup (see backupToThinOut), one at a time.
-# Never deletes the newest or the oldest one. Fails if there still isn't enough room.
+# Makes room for a new backup by deleting the least useful backup older than the retention period of $1
+# days (see backupToThinOut), one at a time. Fails if there still isn't enough room.
 makeSpaceForBackup() {
-  local backups latest victim
+  local retentionDays="$1" backups latest victim
   while true; do
     mapfile -t backups < <(existingBackups)
     latest=""
     [ "${#backups[@]}" -eq 0 ] || latest="${backups[${#backups[@]} - 1]}"
     hasSpaceForBackup "$latest" && return 0
-    victim=$(backupToThinOut)
+    victim=$(backupToThinOut "$retentionDays")
     if [ -z "$victim" ]; then
-      echo "ERROR: still not enough space with only ${#backups[@]} backup(s) left. No backup created; free up space in $backupRoot."
+      echo "ERROR: not enough space for today's backup, and the ${#backups[@]} backup(s) left are all within the"
+      echo "  retention period of $retentionDays days, which are not deleted. No backup created!"
+      echo "  Enlarge the disk or free up space for $backupRoot."
       return 1
     fi
     echo "  Removing backup $(basename "$victim") to make room ..."
@@ -127,14 +142,16 @@ makeSpaceForBackup() {
   done
 }
 
-# Prints the backups (paths) to delete: all but the newest $1, the latest of each of the last $2 weeks
-# (ISO weeks) and the latest of each of the last $3 months, by the date in the file name.
+# Prints the backups (paths) to delete: all but those of the last $1 days (the retention period; of age
+# <= $1, so today's and $1 full days before it), the latest of each of the last $2 weeks (ISO weeks) and the
+# latest of each of the last $3 months, by the date in the file name.
 # Like restic's --keep-daily/--keep-weekly/--keep-monthly: the latest backup of a period represents it, so in
 # the running week / month that one changes daily, but once the period is over it stays the same.
 backupsToDelete() {
-  local keepDaily="$1" keepWeekly="$2" keepMonthly="$3"
-  local backups i f day week month dailyCount=0 lastWeek="" lastMonth="" weeks=0 months=0
+  local retentionDays="$1" keepWeekly="$2" keepMonthly="$3"
+  local backups i f day week month lastWeek="" lastMonth="" weeks=0 months=0 today
   mapfile -t backups < <(existingBackups)
+  today=$(( $(date +%s) / 86400 ))
   local -A keepSet=()
   for ((i = ${#backups[@]} - 1; i >= 0; i--)); do # newest first
     f="${backups[$i]}"
@@ -144,9 +161,8 @@ backupsToDelete() {
       keepSet[$f]=1
       continue
     fi
-    if [ "$dailyCount" -lt "$keepDaily" ]; then
+    if [ $(( today - $(backupDay "$f") )) -le "$retentionDays" ]; then
       keepSet[$f]=1
-      dailyCount=$((dailyCount + 1))
     fi
     if [ "$week" != "$lastWeek" ]; then
       lastWeek="$week"
@@ -163,7 +179,11 @@ backupsToDelete() {
 }
 
 createBackup() {
-  local keep=30 keepWeekly=6 keepMonthly=6
+  local keep="${BACKUP_RETENTION_DAYS:-30}" keepWeekly=6 keepMonthly=6
+  if [[ ! "$keep" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: BACKUP_RETENTION_DAYS in setup.env must be a number of days, not '$keep'."
+    exit 1
+  fi
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keep) keep="${2:-}"; [[ "$keep" =~ ^[1-9][0-9]*$ ]] || usage; shift 2 ;;
@@ -174,7 +194,7 @@ createBackup() {
   done
 
   mkdir -p "$backupRoot" || exit 1
-  makeSpaceForBackup || exit 1
+  makeSpaceForBackup "$keep" || exit 1
   local target
   target="$backupRoot/$(date +%Y%m%d)"
   echo "Creating backup $target.tar.gz.gpg ($(date '+%Y-%m-%d %H:%M:%S')) ..."

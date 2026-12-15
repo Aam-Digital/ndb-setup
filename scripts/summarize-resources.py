@@ -8,7 +8,9 @@ names are never printed (server names are, in the shared-containers section)."""
 import sys, statistics as st
 from collections import defaultdict
 
-if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+    print(__doc__); sys.exit(0)
+if len(sys.argv) < 2:
     sys.exit(__doc__)
 
 ROLES = ["app", "couchdb", "replication-backend", "aam-backend-service", "sqs"]
@@ -24,19 +26,25 @@ def pct(vals, p):
     v = sorted(vals)
     return v[min(len(v) - 1, int(round(p / 100 * (len(v) - 1))))] if v else None
 
-hosts, conts, data = [], [], {}
+hosts, conts, data, peak_from_cur = [], [], {}, 0
 for f in sys.argv[1:]:
     for line in open(f):
         c = line.rstrip("\n").split("\t")
         if c[0] == "HOST": hosts.append(c[1:])
         elif c[0] == "C" and c[1] != "host":
             conts.append(dict(host=c[1], project=c[2], profile=c[3], service=c[4], up_h=num(c[5]),
-                              cpu=num(c[6]), cur=num(c[7]), peak=num(c[8]) or num(c[7]), jvm=c[10]))
+                              cpu=num(c[6]), cur=num(c[7]), peak=num(c[8]), jvm=c[10]))
+            # no memory.peak (kernels before 5.19): current use is the best lower bound for the peak
+            if conts[-1]["peak"] is None and conts[-1]["cur"] is not None:
+                conts[-1]["peak"] = conts[-1]["cur"]; peak_from_cur += 1
         elif c[0] == "D" and c[1] != "host":
             data[(c[1], c[2])] = [num(x) for x in c[3:6]]
 
 inst = [x for x in conts if x["service"] in ROLES]
-print(f"hosts: {len(hosts)}   instance containers: {len(inst)}   other containers: {len(conts)-len(inst)}\n")
+print(f"hosts: {len(hosts)}   instance containers: {len(inst)}   other containers: {len(conts)-len(inst)}")
+if peak_from_cur:
+    print(f"WARNING: {peak_from_cur} containers report no peak memory; their current memory is counted as peak (a lower bound)")
+print()
 
 print("## Per service (memory = peak since container start, CPU = mean cores since start)")
 print(f"{'service':22}{'n':>4}{'mem p50':>9}{'p95':>7}{'max':>7}{'cpu p50':>9}{'p95':>7}{'max':>7}{'min uptime h':>14}")
@@ -68,7 +76,8 @@ for p, rows in sorted(by_prof.items()):
 
 print("\n## Data-size dependence (couchdb peak memory vs. data size)")
 pairs = [(data[(x['host'], x['project'])][0], x["peak"]) for x in inst
-         if x["service"] == "couchdb" and (x["host"], x["project"]) in data and data[(x['host'], x['project'])][0]]
+         if x["service"] == "couchdb" and x["peak"] is not None
+         and (x["host"], x["project"]) in data and data[(x['host'], x['project'])][0]]
 if len(pairs) > 2:
     xs, ys = zip(*pairs)
     try:

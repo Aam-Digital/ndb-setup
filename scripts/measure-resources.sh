@@ -72,9 +72,11 @@ dir_mb() { [[ -d $1 ]] && nice -n 19 du -sm "$1" 2>/dev/null | cut -f1 || echo "
 # --- per container -------------------------------------------------------------------------------
 printf 'C\thost\tproject\tprofile\tservice\tuptime_h\tcpu_avg_cores\tmem_cur_mb\tmem_peak_mb\tmem_limit_mb\tjvm_mem_flags\n'
 declare -A seen_proj
-for id in $(docker ps -q --no-trunc); do
-  IFS=$'\t' read -r name started project service wdir memlimit < <(docker inspect --format \
-    '{{.Name}}{{"\t"}}{{.State.StartedAt}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.service"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{"\t"}}{{.HostConfig.Memory}}' "$id")
+ids=$(docker ps -q --no-trunc) || { echo "docker ps failed" >&2; exit 1; }
+for id in $ids; do
+  # "|", not a tab: read collapses consecutive tabs, so a standalone container's empty labels would shift the fields
+  IFS='|' read -r name started project service wdir memlimit < <(docker inspect --format \
+    '{{.Name}}|{{.State.StartedAt}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{.HostConfig.Memory}}' "$id")
   [[ -z $project ]] && project="(none)" && service=${name#/}
   up=$(( now - $(date -d "$started" +%s) ))
   cs=$(cpu_sec "$id")

@@ -26,6 +26,13 @@ is, so the remaining ones stay spread out (the oldest goes last). Backups within
 never deleted for space: if there still is no room, it creates no backup and exits with an error, and the
 disk has to be enlarged or cleaned up by hand.
 
+Monitoring: with SENTRY_DSN_BACKUP configured (setup.env / environment, or Bitwarden when BWS_ACCESS_TOKEN is
+set), "create" reports each run to the Sentry cron monitor "server-backup" (created on the first run): one
+monitor shared by all servers, each server in its own monitor environment (BACKUP_MONITOR_ENVIRONMENT from
+setup.env, default: the hostname). Sentry alerts when a run fails, runs longer than 10 hours, or doesn't
+happen within a day (+3 hours). Without SENTRY_DSN_BACKUP, backups are created without monitoring.
+Taking a server out of service: delete its environment in the monitor, or it is reported as missed.
+
 Doesn't accept --skip-restart: a restore has to stop and start the instance.
 EOF
   exit "${1:-1}"
@@ -51,6 +58,56 @@ if [ -z "$backupRoot" ] || [ -z "$passphrase" ]; then
   echo "ERROR: BACKUP_DIR and BACKUP_PASSPHRASE must be set in setup.env."
   exit 1
 fi
+
+##############################
+# monitoring (Sentry Crons)
+##############################
+
+# Check-ins go to Sentry's HTTP cron API, built from the DSN (https://<key>@<host>/<projectId>), so the
+# servers need nothing but curl. The monitor config is sent with the first check-in of a run, which creates
+# or updates the monitor (upsert). An interval (not the crontab) schedule, because the script doesn't know
+# the time cron runs it at. A failure to reach Sentry only warns: it must never fail the backup itself.
+monitorUrl=""
+monitorCheckInId=""
+monitorEnvironment=""
+
+startMonitorCheckIn() {
+  local dsn key host projectId
+  dsn=$(getConfig SENTRY_DSN_BACKUP) || {
+    echo "note: SENTRY_DSN_BACKUP is not configured, this backup is not monitored."
+    return 0
+  }
+  if [[ ! "$dsn" =~ ^(https?)://([^@/]+)@([^/]+)/([0-9]+)/?$ ]]; then
+    echo "WARNING: SENTRY_DSN_BACKUP is no valid Sentry DSN, this backup is not monitored."
+    return 0
+  fi
+  key="${BASH_REMATCH[2]}" host="${BASH_REMATCH[3]}" projectId="${BASH_REMATCH[4]}"
+  monitorUrl="${BASH_REMATCH[1]}://$host/api/$projectId/cron/server-backup/$key/"
+  monitorEnvironment="${BACKUP_MONITOR_ENVIRONMENT:-$(hostname)}"
+  monitorCheckInId=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null)
+  sendMonitorCheckIn in_progress '"monitor_config": {"schedule": {"type": "interval", "value": 1, "unit": "day"},
+    "checkin_margin": 180, "max_runtime": 600, "failure_issue_threshold": 1, "recovery_threshold": 1},'
+}
+
+# sendMonitorCheckIn <status> [<extra JSON fields, ending with a comma>]
+sendMonitorCheckIn() {
+  local status="$1" extra="${2:-}"
+  [ -n "$monitorUrl" ] || return 0
+  local body
+  body="{$extra \"status\": \"$status\", \"environment\": $(jq -Rn --arg e "$monitorEnvironment" '$e')"
+  [ -z "$monitorCheckInId" ] || body="$body, \"check_in_id\": \"$monitorCheckInId\""
+  body="$body}"
+  if ! curl -fsS --max-time 20 --retry 3 -o /dev/null -X POST "$monitorUrl" \
+    --header 'Content-Type: application/json' --data-raw "$body"; then
+    echo "WARNING: reporting the backup status '$status' to Sentry failed."
+  fi
+}
+
+# EXIT trap of "create": reports how the run ended, by its exit code, whichever way it exits.
+finishMonitorCheckIn() {
+  local rc="$1"
+  if [ "$rc" -eq 0 ]; then sendMonitorCheckIn ok; else sendMonitorCheckIn error; fi
+}
 
 ##############################
 # create
@@ -185,6 +242,9 @@ createBackup() {
       *) usage ;;
     esac
   done
+
+  startMonitorCheckIn
+  trap 'finishMonitorCheckIn $?' EXIT
 
   mkdir -p "$backupRoot" || exit 1
   makeSpaceForBackup "$keep" || exit 1

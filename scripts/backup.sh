@@ -5,7 +5,12 @@ System backups: encrypted archives of the whole base directory (all instances, a
 BACKUP_DIR, one per day ("YYYYMMDD.tar.gz.gpg"), encrypted with BACKUP_PASSPHRASE (both from setup.env).
 
 Usage:
-  ./backup.sh [create] [--keep <n>]      create today's backup, keep the newest <n> (default 30); for cron
+  ./backup.sh [create] [--keep <n>] [--keep-weekly <n>] [--keep-monthly <n>]
+      create today's backup and delete the old ones that aren't kept (for cron). Kept are:
+        - the newest <n> backups (--keep, default 30, i.e. the last 30 days of daily backups)
+        - the latest backup of each of the last <n> weeks that have one (--keep-weekly, default 6)
+        - the latest backup of each of the last <n> months that have one (--keep-monthly, default 6)
+      A backup can count for several of these. 0 turns off weekly / monthly backups.
   ./backup.sh list                       list the available backups
   ./backup.sh restore [<date> [<instance>]]
       unpack the backup of <date> (YYYYMMDD) next to the instances, and if an instance is given (or chosen
@@ -49,9 +54,10 @@ fi
 ##############################
 
 # The existing backups, oldest first (the names are dates, so the glob's order is the chronological one).
+# Only files named like the ones this script creates: others (e.g. a copy saved by hand) are never deleted.
 existingBackups() {
   local f
-  for f in "$backupRoot"/*.tar.gz.gpg; do
+  for f in "$backupRoot"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].tar.gz.gpg; do
     [ -f "$f" ] && echo "$f"
   done
 }
@@ -92,11 +98,48 @@ makeSpaceForBackup() {
   done
 }
 
+# Prints the backups (paths) to delete: all but the newest $1, the latest of each of the last $2 weeks
+# (ISO weeks) and the latest of each of the last $3 months, by the date in the file name.
+# Like restic's --keep-daily/--keep-weekly/--keep-monthly: the latest backup of a period represents it, so in
+# the running week / month that one changes daily, but once the period is over it stays the same.
+backupsToDelete() {
+  local keepDaily="$1" keepWeekly="$2" keepMonthly="$3"
+  local backups i f day week month dailyCount=0 lastWeek="" lastMonth="" weeks=0 months=0
+  mapfile -t backups < <(existingBackups)
+  local -A keepSet=()
+  for ((i = ${#backups[@]} - 1; i >= 0; i--)); do # newest first
+    f="${backups[$i]}"
+    day=$(basename "$f" .tar.gz.gpg)
+    # not a valid date (e.g. 20261399): not made by this script, leave it alone
+    if ! week=$(date -d "$day" +%G-%V 2>/dev/null) || ! month=$(date -d "$day" +%Y-%m 2>/dev/null); then
+      keepSet[$f]=1
+      continue
+    fi
+    if [ "$dailyCount" -lt "$keepDaily" ]; then
+      keepSet[$f]=1
+      dailyCount=$((dailyCount + 1))
+    fi
+    if [ "$week" != "$lastWeek" ]; then
+      lastWeek="$week"
+      if [ "$weeks" -lt "$keepWeekly" ]; then keepSet[$f]=1; weeks=$((weeks + 1)); fi
+    fi
+    if [ "$month" != "$lastMonth" ]; then
+      lastMonth="$month"
+      if [ "$months" -lt "$keepMonthly" ]; then keepSet[$f]=1; months=$((months + 1)); fi
+    fi
+  done
+  for f in "${backups[@]}"; do
+    [ -n "${keepSet[$f]:-}" ] || echo "$f"
+  done
+}
+
 createBackup() {
-  local keep=30
+  local keep=30 keepWeekly=6 keepMonthly=6
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keep) keep="${2:-}"; [[ "$keep" =~ ^[1-9][0-9]*$ ]] || usage; shift 2 ;;
+      --keep-weekly) keepWeekly="${2:-}"; [[ "$keepWeekly" =~ ^[0-9]+$ ]] || usage; shift 2 ;;
+      --keep-monthly) keepMonthly="${2:-}"; [[ "$keepMonthly" =~ ^[0-9]+$ ]] || usage; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -128,12 +171,11 @@ createBackup() {
   rm -f "$target.tar.gz"
   chown root:root "$target.tar.gz.gpg" 2>/dev/null
 
-  # delete older backups, keeping the newest $keep
-  local backups
-  mapfile -t backups < <(existingBackups)
-  if [ "${#backups[@]}" -gt "$keep" ]; then
-    echo "Removing $(( ${#backups[@]} - keep )) old backup(s) ..."
-    rm -f -- "${backups[@]:0:${#backups[@]} - keep}"
+  local old
+  mapfile -t old < <(backupsToDelete "$keep" "$keepWeekly" "$keepMonthly")
+  if [ "${#old[@]}" -gt 0 ]; then
+    echo "Removing ${#old[@]} old backup(s) ..."
+    rm -f -- "${old[@]}"
   fi
   echo "Backup created."
 }
@@ -245,7 +287,7 @@ restoreBackup() {
 
 case "${1:-create}" in
   create) shift || true; createBackup "$@" ;;
-  --keep) createBackup "$@" ;;
+  --keep*) createBackup "$@" ;;
   list) listBackups ;;
   restore) shift; restoreBackup "$@" ;;
   *) usage ;;

@@ -312,7 +312,7 @@ the whole base directory (all instances and this checkout), one per day. Set `BA
 archives go) and `BACKUP_PASSPHRASE` (to encrypt them) in `setup.env`, then:
 
 ```bash
-./scripts/backup.sh                          # create today's backup (keeps the newest 30; --keep <n>)
+./scripts/backup.sh                          # create today's backup (keeps 30 daily, 6 weekly, 6 monthly)
 ./scripts/backup.sh list                     # list the available backups
 ./scripts/backup.sh restore 20260101 acme    # restore acme's CouchDB data from that day's backup
 ```

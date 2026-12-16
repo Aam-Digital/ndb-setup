@@ -555,3 +555,46 @@ ensureExactUsernameUserProfileAttribute() {
   fi
   echo "  ~ added exact_username to the User Profile of realm '$realm'"
 }
+
+##############################
+# redirect URIs / web origins / PKCE / password grant of the "app" client
+##############################
+
+# Restrict the redirect URIs and web origins of the public "app" client to the instance's own domain,
+# require PKCE and turn off the password grant, migrating realms whose client still carries the old
+# permissive defaults. With "*" and no PKCE a crafted login link can send a user's authorization code to any
+# site and have it exchanged for the user's tokens. keycloak-js sends PKCE S256 by default and the app never
+# uses the password grant, so the login flow does not change. Idempotent: redirect URIs and web origins
+# already narrowed are left untouched.
+# NB: only the primary "<org>.<domain>" is set. An instance also served under extra or custom domains needs
+# those added to redirectUris by hand (its original "*" allowed any of them).
+# Args: realm, app client uuid, instance domain (e.g. demo.aam-digital.com)
+ensureAppClientRedirectRestrictions() {
+  local realm="$1" clientUuid="$2" domain="$3" client updated
+  if ! client=$(kcApi GET "$realm/clients/$clientUuid") \
+    || ! jq -e '.redirectUris' <<<"$client" >/dev/null 2>&1; then
+    echo "  ERROR: could not read the 'app' client of realm '$realm'."
+    return 1
+  fi
+
+  updated=$(jq --arg url "https://$domain" '
+    (if (.redirectUris // []) | index("*") then .redirectUris = [$url + "/*"] else . end)
+    | (if (.webOrigins // []) | index("*") then .webOrigins = ["+"] else . end)
+    | .attributes["pkce.code.challenge.method"] = "S256"
+    | .directAccessGrantsEnabled = false
+  ' <<<"$client") || return 1
+
+  if [ "$(jq -S . <<<"$client")" = "$(jq -S . <<<"$updated")" ]; then
+    return 0
+  fi
+  if jq -e '(.redirectUris // []) | index("*")' <<<"$client" >/dev/null \
+    && ! jq -e '(.redirectUris // []) | index("*")' <<<"$updated" >/dev/null; then
+    echo "  ! realm '$realm': 'app' redirectUris were '*'; set to 'https://$domain/*'."
+    echo "    If this instance also serves extra or custom domains, add them to the 'app' client by hand."
+  fi
+  if ! kcApi PUT "$realm/clients/$clientUuid" "$updated" >/dev/null; then
+    echo "  ERROR: could not update the 'app' client of realm '$realm'."
+    return 1
+  fi
+  echo "  ~ secured the 'app' client of realm '$realm' (redirect URIs, web origins, PKCE, password grant)"
+}

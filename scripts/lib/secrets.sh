@@ -17,12 +17,29 @@
 _isBwsBackedKey() {
   case "$1" in
     DNS_HETZNER_API_TOKEN | KEYCLOAK_HOST | KEYCLOAK_PASSWORD | \
-      KEYCLOAK_USER | SENTRY_DSN_APP | SENTRY_DSN_REPLICATION_BACKEND | SENTRY_DSN_BACKEND | \
+      KEYCLOAK_USER | SENTRY_DSN_APP | SENTRY_DSN_REPLICATION_BACKEND | SENTRY_DSN_BACKEND | SENTRY_DSN_BACKUP | \
       SENTRY_AUTH_TOKEN | SMTP_SERVER | SMTP_PASSWORD | \
       FIREBASE_CONFIG_JSON | FIREBASE_CREDENTIAL_BASE64)
       return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# Cron jobs (e.g. backup.sh), sudo and other non-login shells have a minimal PATH, without the places bws is
+# usually installed in, so look there too: /usr/local/bin (a manual install), and ~/.cargo/bin of the current
+# user and of root (where install-dependencies.sh's `cargo install` puts it; only login shells have that on
+# their PATH, via ~/.cargo/env).
+_findBws() {
+  command -v bws &>/dev/null && return 0
+  local dir
+  for dir in /usr/local/bin "${HOME:-}/.cargo/bin" /root/.cargo/bin; do
+    if [ -x "$dir/bws" ]; then
+      PATH="$PATH:$dir"
+      export PATH
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Point the bws CLI at the EU vault, once per process (no-op without a token).
@@ -48,6 +65,7 @@ getConfig() {
 
   # 2) Bitwarden Secrets Manager (optional)
   if [ -n "${BWS_ACCESS_TOKEN:-}" ] && _isBwsBackedKey "$key"; then
+    _findBws
     if ! command -v bws &>/dev/null; then
       echo "WARNING: BWS_ACCESS_TOKEN is set but the bws CLI is not installed (see install-dependencies.sh), cannot load '$key' from Bitwarden." >&2
       return 1

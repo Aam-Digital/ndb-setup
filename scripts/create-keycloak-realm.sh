@@ -55,7 +55,7 @@ if [ -z "$(getVar "$path/.env" INSTANCE_NAME)" ]; then
   exit 1
 fi
 # the domain the instance is served under; instances created before INSTANCE_DOMAIN existed use DOMAIN
-instanceDomain=$(getVar "$path/.env" INSTANCE_DOMAIN)
+instanceDomain=$(getVar "$path/.env" INSTANCE_DOMAIN | tr -d "\"'")
 url=$org.${instanceDomain:-$DOMAIN}
 
 locale="${2:-}"

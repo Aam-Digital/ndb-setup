@@ -24,6 +24,9 @@ Re-running it on an existing instance reuses the realm and repairs what older re
   - the "app" client's login security: redirect URIs / web origins still "*" are limited to the instance's
     own domain, PKCE S256 is required and the password grant is turned off. An instance also served under
     other domains needs them added to the "app" client again by hand.
+  - the email OTP step of the 2FA flow gets `skipSetup=true`. Run this on every realm before deploying a
+    keycloak-aam image with the upstream email OTP plugin, which then switches the step to
+    "email-authenticator-no-enrollment" on startup; without it users who never enrolled cannot log in.
 It refuses to create a new realm for an instance that was already set up, or to repoint an instance that uses
 another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
@@ -162,6 +165,7 @@ ensureAccountManagerRealmManagementRoles "$org" || repairFailed=true
 ensureExactUsernameUserProfileAttribute "$org" || repairFailed=true
 ensureAppClientAdminApiScope "$org" "$client" || repairFailed=true
 ensureAppClientRedirectRestrictions "$org" "$client" "$url" || repairFailed=true
+ensureEmailOtpSkipSetup "$org" || repairFailed=true
 
 if [ "$repairFailed" = true ]; then
   echo "Keycloak realm '$org' is configured, but a repair failed (see above)."

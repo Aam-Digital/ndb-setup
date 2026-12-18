@@ -20,8 +20,8 @@ Reads everything it needs from the instance .env, no secrets.
 
 Safe to re-run on a live instance, and doubles as the repair of CouchDB's security config: a running CouchDB
 is reused (restarted only if couchdb.ini changed), and the config and _security are re-applied for the
-current mode. Other databases without members in their _security (open to any client) are restricted to
-admins. For all instances:
+current mode. CouchDB's own databases (_replicator, _global_changes) and other databases without members in
+their _security (open to any client) are restricted to admins. For all instances:
   ./for-each-instance.sh ./create-couchdb.sh
 EOF
   exit "${1:-1}"
@@ -146,8 +146,9 @@ done
 
 # CouchDB treats empty members as open to any client, so "admins only" has to be the "_admin" role.
 # app / app-attachments always get the mode's role, also to undo "user_app" after a switch to replication-backend
-# ("user_app" is admin too, so the app can create Mango indices). Other databases get "_admin" only where their
-# members (or admins) are empty: set ones may be deliberate. CouchDB refuses writes to the _security of _users.
+# ("user_app" is admin too, so the app can create Mango indices). CouchDB's own databases ("_" prefix) always get
+# "_admin", except _users, whose _security CouchDB refuses to change. Other databases get "_admin" only where
+# their members (or admins) are empty: set ones may be deliberate.
 if [ "$withPermissions" = true ]; then appRole="_admin"; else appRole="user_app"; fi
 echo "Applying _security..."
 if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs"); then
@@ -166,6 +167,7 @@ for db in $(jq -r '.[]' <<<"$allDbs"); do
       def isEmpty: (.names // []) + (.roles // []) == [];
       . as $current
       | if $db == "app" or $db == "app-attachments" then {admins: grant($appRole), members: grant($appRole)}
+        elif ($db | startswith("_")) then {admins: grant("_admin"), members: grant("_admin")}
         elif (.members | isEmpty) then .members = grant("_admin") | if (.admins | isEmpty) then .admins = grant("_admin") else . end
         else . end
       | select(. != $current)' <<<"$security" 2>/dev/null); then

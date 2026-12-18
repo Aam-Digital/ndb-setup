@@ -20,8 +20,9 @@ Reads everything it needs from the instance .env, no secrets.
 
 Safe to re-run on a live instance, and doubles as the repair of CouchDB's security config: a running CouchDB
 is reused (restarted only if couchdb.ini changed), and the config and _security are re-applied for the
-current mode. For all instances with replication-backend:
-  ./for-each-instance.sh --only replication-backend ./create-couchdb.sh
+current mode. CouchDB's own databases (_replicator, _global_changes) and other databases without members in
+their _security (open to any client) are restricted to admins. For all instances:
+  ./for-each-instance.sh ./create-couchdb.sh
 EOF
   exit "${1:-1}"
 }
@@ -143,33 +144,48 @@ for db in _users app report-calculation notification-webhook app-attachments; do
   echo "  ensured database '$db'"
 done
 
-# For a database-only instance CouchDB is exposed directly, so restrict app / app-attachments to the
-# "user_app" role. With the replication-backend (--with-permissions) CouchDB is internal and the backend
-# enforces access, so _security must be reset to admin-only there instead - explicitly, in both directions,
-# not just "skip applying the permissive one". Nothing else clears a permissive _security document once
-# written, so a mode switch (e.g. an instance moving from database-only to --with-permissions) would
-# otherwise leave the "user_app" grant in place - a direct bypass of replication-backend's permission
-# checks, since any client CouchDB itself accepts (via that role) could then reach the database directly.
-# replication-backend's own startup checks assert this same invariant.
-#
-# "admin-only" has to be spelled ["_admin"], not []: CouchDB reads an empty members list as "public", so
-# empty arrays would open the database to unauthenticated read/write - reachable via /db/couchdb/.
-#
-# In the database-only case "user_app" is granted as admin AND member.
-# Admin lets the app create Mango indices, required for online-only mode.
-if [ "$withPermissions" = false ]; then
-  echo "Applying document-level security (user_app role as admin and member)..."
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app/_security" \
-    -d '{"admins": { "names": [], "roles": ["user_app"] }, "members": { "names": [], "roles": ["user_app"] } }' >/dev/null
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app-attachments/_security" \
-    -d '{"admins": { "names": [], "roles": ["user_app"] }, "members": { "names": [], "roles": ["user_app"] } }' >/dev/null
-else
-  echo "Resetting document-level security to admin-only (replication-backend enforces access)..."
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app/_security" \
-    -d '{"admins": { "names": [], "roles": ["_admin"] }, "members": { "names": [], "roles": ["_admin"] } }' >/dev/null
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app-attachments/_security" \
-    -d '{"admins": { "names": [], "roles": ["_admin"] }, "members": { "names": [], "roles": ["_admin"] } }' >/dev/null
+# CouchDB treats empty members as open to any client, so "admins only" has to be the "_admin" role.
+# app / app-attachments always get the mode's role, also to undo "user_app" after a switch to replication-backend
+# ("user_app" is admin too, so the app can create Mango indices). CouchDB's own databases ("_" prefix) always get
+# "_admin", except _users, whose _security CouchDB refuses to change. Other databases get "_admin" only where
+# their members (or admins) are empty: set ones may be deliberate.
+if [ "$withPermissions" = true ]; then appRole="_admin"; else appRole="user_app"; fi
+echo "Applying _security..."
+if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs"); then
+  echo "ERROR: failed to list the databases. Abort."
+  couchdbInitStop
+  exit 1
+fi
+securityFailed=false
+changed=false
+for db in $(jq -r '.[]' <<<"$allDbs"); do
+  [ "$db" = "_users" ] && continue
+  dbUrl="$DB_LOCAL_URL/$(jq -rn --arg d "$db" '$d|@uri')/_security"
+  # prints the _security to write, or nothing if it is already right
+  if ! security=$(couchdbCurl -f "$dbUrl") || ! newSecurity=$(jq -c --arg db "$db" --arg appRole "$appRole" '
+      def grant($role): {names: [], roles: [$role]};
+      def isEmpty: (.names // []) + (.roles // []) == [];
+      . as $current
+      | if $db == "app" or $db == "app-attachments" then {admins: grant($appRole), members: grant($appRole)}
+        elif ($db | startswith("_")) then {admins: grant("_admin"), members: grant("_admin")}
+        elif (.members | isEmpty) then .members = grant("_admin") | if (.admins | isEmpty) then .admins = grant("_admin") else . end
+        else . end
+      | select(. != $current)' <<<"$security" 2>/dev/null); then
+    echo "ERROR: could not read the _security of database '$db'."
+    securityFailed=true
+  elif [ -z "$newSecurity" ]; then
+    continue
+  elif couchdbCurl -f -X PUT "$dbUrl" -d "$newSecurity" >/dev/null; then
+    echo "  ~ set the _security of database '$db' to $newSecurity"
+    changed=true
+  else
+    echo "ERROR: could not set the _security of database '$db'."
+    securityFailed=true
+  fi
+done
+[ "$changed" = false ] && [ "$securityFailed" = false ] && echo "  already up to date"
 
+if [ "$withPermissions" = true ]; then
   # couchdb.ini no longer has [jwt_keys], but keys once set via the _config API live in CouchDB's own
   # local.ini and survive the rewrite - remove those too.
   for key in $(couchdbCurl "$DB_LOCAL_URL/_node/_local/_config/jwt_keys" | jq -r 'if type == "object" and (has("error") | not) then keys[] else empty end'); do
@@ -183,6 +199,10 @@ fi
 # (A CouchDB that was already running is left running.)
 couchdbInitStop
 
+if [ "$securityFailed" = true ]; then
+  echo "ERROR: CouchDB for '$org' is configured, but setting the _security failed for some databases (see above)."
+  exit 1
+fi
 echo "CouchDB configured for '$org'."
 if [ "$withPermissions" = true ] && [ "$DB_REUSED_RUNNING" = true ]; then
   echo "  replication-backend only checks this at startup - restart it to clear earlier CRITICAL warnings:"

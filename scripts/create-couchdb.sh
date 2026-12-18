@@ -20,10 +20,8 @@ Reads everything it needs from the instance .env, no secrets.
 
 Safe to re-run on a live instance, and doubles as the repair of CouchDB's security config: a running CouchDB
 is reused (restarted only if couchdb.ini changed), and the config and _security are re-applied for the
-current mode. In both modes, any other database without members in its _security (open to any client, e.g.
-one created by CouchDB 2.x such as _global_changes) gets the "_admin" role as members, and as admins if
-those are empty too. Admins or members that are set, and _users, are left as they are. For all instances with
-replication-backend:
+current mode. Other databases without members in their _security (open to any client) are restricted to
+admins. For all instances with replication-backend:
   ./for-each-instance.sh --only replication-backend ./create-couchdb.sh
 For all instances:
   ./for-each-instance.sh ./create-couchdb.sh
@@ -148,59 +146,44 @@ for db in _users app report-calculation notification-webhook app-attachments; do
   echo "  ensured database '$db'"
 done
 
-# The _security each database gets. CouchDB treats empty members as open to any client, anonymous ones
-# included (reachable via /db/couchdb/), so "admins only" has to be spelled as the "_admin" role.
-# - app / app-attachments: in database-only mode the browser talks to CouchDB directly, so "user_app" as
-#   member and admin (admin lets the app create Mango indices, for online-only mode). With replication-backend,
-#   which enforces access itself, "_admin". Set in both directions, so a mode switch can't leave the "user_app"
-#   grant behind as a bypass of replication-backend.
-# - any other database without members: "_admin" as members (and as admins, if those are empty too). Members
-#   or admins that are set are left alone: they may be a deliberate grant.
-# - _users: left alone, CouchDB refuses writes to its _security.
-# Only a database whose _security differs from that is written.
+# CouchDB treats empty members as open to any client, so "admins only" has to be the "_admin" role.
+# app / app-attachments always get the mode's role, also to undo "user_app" after a switch to replication-backend
+# ("user_app" is admin too, so the app can create Mango indices). Other databases get "_admin" only where their
+# members (or admins) are empty: set ones may be deliberate. CouchDB refuses writes to the _security of _users.
 if [ "$withPermissions" = true ]; then appRole="_admin"; else appRole="user_app"; fi
-echo "Applying _security (app, app-attachments: $appRole; other databases without members: _admin)..."
-securityFailed=false
-if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs") ||
-  ! allDbs=$(jq -r 'if type == "array" then .[] else error end' <<<"$allDbs" 2>/dev/null); then
-  echo "ERROR: could not list the databases to check their _security."
-  securityFailed=true
-  allDbs=""
+echo "Applying _security..."
+if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs"); then
+  echo "ERROR: failed to list the databases. Abort."
+  couchdbInitStop
+  exit 1
 fi
-changedCount=0
-while IFS= read -r db; do
+securityFailed=false
+changed=false
+for db in $(jq -r '.[]' <<<"$allDbs"); do
   [ "$db" = "_users" ] && continue
-  dbPath=$(jq -rn --arg d "$db" '$d|@uri')
-  # prints the _security to write, or nothing if the current one is right
-  if ! security=$(couchdbCurl -f "$DB_LOCAL_URL/$dbPath/_security") ||
-    ! newSecurity=$(jq -r --arg db "$db" --arg appRole "$appRole" '
-        def grant($role): {names: [], roles: [$role]};
-        def isEmpty: (.names // []) + (.roles // []) | length == 0;
-        def normalized: {admins: (.admins // {} | {names: (.names // []), roles: (.roles // [])}),
-                         members: (.members // {} | {names: (.names // []), roles: (.roles // [])})};
-        if type != "object" then error else . end
-        | . as $current
-        | if $db == "app" or $db == "app-attachments" then {admins: grant($appRole), members: grant($appRole)}
-          elif (.members // {} | isEmpty) then
-            .members = grant("_admin") | if (.admins // {} | isEmpty) then .admins = grant("_admin") else . end
-          else . end
-        | if normalized == ($current | normalized) then empty else tojson end' <<<"$security" 2>/dev/null); then
+  dbUrl="$DB_LOCAL_URL/$(jq -rn --arg d "$db" '$d|@uri')/_security"
+  # prints the _security to write, or nothing if it is already right
+  if ! security=$(couchdbCurl -f "$dbUrl") || ! newSecurity=$(jq -c --arg db "$db" --arg appRole "$appRole" '
+      def grant($role): {names: [], roles: [$role]};
+      def isEmpty: (.names // []) + (.roles // []) == [];
+      . as $current
+      | if $db == "app" or $db == "app-attachments" then {admins: grant($appRole), members: grant($appRole)}
+        elif (.members | isEmpty) then .members = grant("_admin") | if (.admins | isEmpty) then .admins = grant("_admin") else . end
+        else . end
+      | select(. != $current)' <<<"$security" 2>/dev/null); then
     echo "ERROR: could not read the _security of database '$db'."
     securityFailed=true
+  elif [ -z "$newSecurity" ]; then
     continue
-  fi
-  [ -n "$newSecurity" ] || continue
-  if ! couchdbCurl -f -X PUT "$DB_LOCAL_URL/$dbPath/_security" -d "$newSecurity" >/dev/null; then
+  elif couchdbCurl -f -X PUT "$dbUrl" -d "$newSecurity" >/dev/null; then
+    echo "  ~ set the _security of database '$db' to $newSecurity"
+    changed=true
+  else
     echo "ERROR: could not set the _security of database '$db'."
     securityFailed=true
-    continue
   fi
-  echo "  ~ set the _security of database '$db' to $newSecurity"
-  changedCount=$((changedCount + 1))
-done < <({ printf '%s\n' app app-attachments; printf '%s\n' "$allDbs"; } | awk 'NF && !seen[$0]++')
-if [ "$securityFailed" = false ] && [ "$changedCount" -eq 0 ]; then
-  echo "  _security already up to date"
-fi
+done
+[ "$changed" = false ] && [ "$securityFailed" = false ] && echo "  already up to date"
 
 if [ "$withPermissions" = true ]; then
   # couchdb.ini no longer has [jwt_keys], but keys once set via the _config API live in CouchDB's own
@@ -217,7 +200,7 @@ fi
 couchdbInitStop
 
 if [ "$securityFailed" = true ]; then
-  echo "ERROR: CouchDB for '$org' is configured, but the _security of some databases could not be checked or set (see above)."
+  echo "ERROR: CouchDB for '$org' is configured, but setting the _security failed for some databases (see above)."
   exit 1
 fi
 echo "CouchDB configured for '$org'."

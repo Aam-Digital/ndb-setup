@@ -20,8 +20,13 @@ Reads everything it needs from the instance .env, no secrets.
 
 Safe to re-run on a live instance, and doubles as the repair of CouchDB's security config: a running CouchDB
 is reused (restarted only if couchdb.ini changed), and the config and _security are re-applied for the
-current mode. For all instances with replication-backend:
+current mode. In both modes, any other database without members in its _security (open to any client, e.g.
+one created by CouchDB 2.x such as _global_changes) gets the "_admin" role as members, and as admins if
+those are empty too. Admins or members that are set, and _users, are left as they are. For all instances with
+replication-backend:
   ./for-each-instance.sh --only replication-backend ./create-couchdb.sh
+For all instances:
+  ./for-each-instance.sh ./create-couchdb.sh
 EOF
   exit "${1:-1}"
 }
@@ -157,6 +162,7 @@ done
 #
 # In the database-only case "user_app" is granted as admin AND member.
 # Admin lets the app create Mango indices, required for online-only mode.
+adminOnlySecurity='{"admins": { "names": [], "roles": ["_admin"] }, "members": { "names": [], "roles": ["_admin"] } }'
 if [ "$withPermissions" = false ]; then
   echo "Applying document-level security (user_app role as admin and member)..."
   couchdbCurl -X PUT "$DB_LOCAL_URL/app/_security" \
@@ -165,10 +171,8 @@ if [ "$withPermissions" = false ]; then
     -d '{"admins": { "names": [], "roles": ["user_app"] }, "members": { "names": [], "roles": ["user_app"] } }' >/dev/null
 else
   echo "Resetting document-level security to admin-only (replication-backend enforces access)..."
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app/_security" \
-    -d '{"admins": { "names": [], "roles": ["_admin"] }, "members": { "names": [], "roles": ["_admin"] } }' >/dev/null
-  couchdbCurl -X PUT "$DB_LOCAL_URL/app-attachments/_security" \
-    -d '{"admins": { "names": [], "roles": ["_admin"] }, "members": { "names": [], "roles": ["_admin"] } }' >/dev/null
+  couchdbCurl -X PUT "$DB_LOCAL_URL/app/_security" -d "$adminOnlySecurity" >/dev/null
+  couchdbCurl -X PUT "$DB_LOCAL_URL/app-attachments/_security" -d "$adminOnlySecurity" >/dev/null
 
   # couchdb.ini no longer has [jwt_keys], but keys once set via the _config API live in CouchDB's own
   # local.ini and survive the rewrite - remove those too.
@@ -178,11 +182,67 @@ else
   done
 fi
 
+# CouchDB 3 writes its admin-only default _security ([couchdb] default_security) into a database only when it
+# initialises it. A database from CouchDB 2.x (e.g. _global_changes, which 2.x created during setup) keeps an
+# empty _security. CouchDB reads empty members as open to any client, anonymous ones included, whatever the
+# admins are. So every database without members gets the "_admin" role as its members, in both modes, and the
+# same as its admins if those are empty too. Left alone:
+# - admins that are set: they may be a deliberate grant. replication-backend's startup check still flags a
+#   database that is not admin-only, for a person to review. So are databases whose members are set.
+# - _users: CouchDB refuses writes to its _security and protects it itself.
+# - app / app-attachments in database-only mode: they get "user_app" above. If that unchecked PUT failed,
+#   locking them to admins here would shut every user out.
+echo "Restricting databases without members to admins..."
+securityFailed=false
+if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs") ||
+  ! allDbs=$(jq -r 'if type == "array" then .[] else error end' <<<"$allDbs" 2>/dev/null); then
+  echo "ERROR: could not list the databases to check their _security."
+  securityFailed=true
+  allDbs=""
+fi
+restrictedCount=0
+while IFS= read -r db; do
+  [ -z "$db" ] || [ "$db" = "_users" ] && continue
+  if [ "$withPermissions" = false ] && { [ "$db" = "app" ] || [ "$db" = "app-attachments" ]; }; then
+    continue
+  fi
+  dbPath=$(jq -rn --arg d "$db" '$d|@uri')
+  # prints the fixed _security, or nothing if its members are set
+  if ! security=$(couchdbCurl -f "$DB_LOCAL_URL/$dbPath/_security") ||
+    ! newSecurity=$(jq -r 'def isEmpty: (. // []) | length == 0;
+        def adminOnly: {names: [], roles: ["_admin"]};
+        if type != "object" then error
+        elif (.members.names | isEmpty) and (.members.roles | isEmpty) then
+          .members = adminOnly
+          | if (.admins.names | isEmpty) and (.admins.roles | isEmpty) then .admins = adminOnly else . end
+          | tojson
+        else empty end' <<<"$security" 2>/dev/null); then
+    echo "ERROR: could not read the _security of database '$db'."
+    securityFailed=true
+    continue
+  fi
+  [ -n "$newSecurity" ] || continue
+  if ! couchdbCurl -f -X PUT "$DB_LOCAL_URL/$dbPath/_security" -d "$newSecurity" >/dev/null; then
+    echo "ERROR: could not restrict database '$db' to admins."
+    securityFailed=true
+    continue
+  fi
+  echo "  ~ restricted database '$db' to admins (it had no members, so it was open to any client)"
+  restrictedCount=$((restrictedCount + 1))
+done <<<"$allDbs"
+if [ "$securityFailed" = false ] && [ "$restrictedCount" -eq 0 ]; then
+  echo "  none found"
+fi
+
 # Remove the temporary init container so the instance starts from a clean, healthchecked state.
 # Data in ./couchdb/data is preserved. Bring the instance up afterwards with `docker compose up -d`.
 # (A CouchDB that was already running is left running.)
 couchdbInitStop
 
+if [ "$securityFailed" = true ]; then
+  echo "ERROR: CouchDB for '$org' is configured, but the _security of some databases could not be checked or fixed (see above)."
+  exit 1
+fi
 echo "CouchDB configured for '$org'."
 if [ "$withPermissions" = true ] && [ "$DB_REUSED_RUNNING" = true ]; then
   echo "  replication-backend only checks this at startup - restart it to clear earlier CRITICAL warnings:"

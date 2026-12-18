@@ -634,8 +634,9 @@ ensureEmailOtpSkipSetup() {
       configId=$(jq -r '.authenticationConfig // empty' <<<"$step")
 
       if [ -z "$configId" ]; then
+        # the alias is unique per step, not shared by two unconfigured steps of a realm
         if ! kcCreate "$realm/authentication/executions/$stepId/config" \
-          '{"alias":"email-otp","config":{"skipSetup":"true"}}' >/dev/null; then
+          "$(jq -nc --arg a "email-otp-$stepId" '{alias: $a, config: {skipSetup: "true"}}')" >/dev/null; then
           echo "  ERROR: could not add the config of the email OTP step in flow '$flowAlias' of realm '$realm'."
           return 1
         fi

@@ -30,6 +30,11 @@ Re-running it on an existing instance reuses the realm and repairs what older re
 It refuses to create a new realm for an instance that was already set up, or to repoint an instance that uses
 another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
+This only visits realms that have an instance folder. Before upgrading to the email OTP plugin, also set the
+flag on the other realms of the Keycloak server, from this scripts/ folder:
+  bash -c 'source lib/init.sh; source lib/keycloak.sh
+    for r in $(kcApi GET "" | jq -r ".[].realm"); do ensureEmailOtpSkipSetup "$r"; done'
+or in the admin console: flow > cog next to the email OTP step > key "skipSetup" = "true".
 EOF
   exit "${1:-1}"
 }

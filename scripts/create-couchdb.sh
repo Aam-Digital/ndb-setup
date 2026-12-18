@@ -21,9 +21,7 @@ Reads everything it needs from the instance .env, no secrets.
 Safe to re-run on a live instance, and doubles as the repair of CouchDB's security config: a running CouchDB
 is reused (restarted only if couchdb.ini changed), and the config and _security are re-applied for the
 current mode. Other databases without members in their _security (open to any client) are restricted to
-admins. For all instances with replication-backend:
-  ./for-each-instance.sh --only replication-backend ./create-couchdb.sh
-For all instances:
+admins. For all instances:
   ./for-each-instance.sh ./create-couchdb.sh
 EOF
   exit "${1:-1}"

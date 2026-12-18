@@ -598,3 +598,81 @@ ensureAppClientRedirectRestrictions() {
   fi
   echo "  ~ secured the 'app' client of realm '$realm' (redirect URIs, web origins, PKCE, password grant)"
 }
+
+##############################
+# email OTP step: enrollment-free variant
+##############################
+
+# Set `skipSetup=true` on the config of the "email-authenticator" step. The current email OTP plugin then
+# switches the step to "email-authenticator-no-enrollment" (a code for every user with an email address) when
+# Keycloak starts; without the flag, users who never enrolled cannot log in ("credential setup required").
+# The previous plugin build ignores the key, so this can run before the image is upgraded.
+# Idempotent. Nothing to do for realms without such a step (no 2FA, or already switched).
+# Args: realm
+# Returns: 1 if a flow could not be read or a config could not be written.
+ensureEmailOtpSkipSetup() {
+  local realm="$1" flows flowAlias executions step stepId configId config
+  if ! flows=$(kcApi GET "$realm/authentication/flows") \
+    || ! jq -e 'type == "array"' <<<"$flows" >/dev/null 2>&1; then
+    echo "  ERROR: could not read the authentication flows of realm '$realm', not checking the email OTP step."
+    return 1
+  fi
+
+  # Keycloak's built-in flows are read-only, so the step can only be in a custom flow. It is listed by every
+  # flow that contains it, so remember the ones that are done.
+  local seen=" "
+  while IFS= read -r flowAlias; do
+    executions=$(kcApi GET "$realm/authentication/flows/$(jq -rn --arg a "$flowAlias" '$a|@uri')/executions") || executions=""
+    if ! jq -e 'type == "array"' <<<"$executions" >/dev/null 2>&1; then
+      echo "  ERROR: could not read the steps of flow '$flowAlias' in realm '$realm'."
+      return 1
+    fi
+    while IFS= read -r step; do
+      stepId=$(jq -r '.id' <<<"$step")
+      case "$seen" in *" $stepId "*) continue ;; esac
+      seen="$seen$stepId "
+      configId=$(jq -r '.authenticationConfig // empty' <<<"$step")
+
+      if [ -z "$configId" ]; then
+        # the alias is unique per step, not shared by two unconfigured steps of a realm
+        if ! kcCreate "$realm/authentication/executions/$stepId/config" \
+          "$(jq -nc --arg a "email-otp-$stepId" '{alias: $a, config: {skipSetup: "true"}}')" >/dev/null; then
+          echo "  ERROR: could not add the config of the email OTP step in flow '$flowAlias' of realm '$realm'."
+          return 1
+        fi
+      else
+        if ! config=$(kcApi GET "$realm/authentication/config/$configId") \
+          || ! jq -e '.config' <<<"$config" >/dev/null 2>&1; then
+          echo "  ERROR: could not read the config of the email OTP step in flow '$flowAlias' of realm '$realm'."
+          return 1
+        fi
+        # Keycloak returns the value masked ("**********") for a key the plugin does not declare, so any value
+        # other than an explicit "false" means it was already set.
+        if [ "$(jq -r '.config.skipSetup // "false"' <<<"$config")" != "false" ]; then
+          continue
+        fi
+        if ! kcApi PUT "$realm/authentication/config/$configId" "$(jq '.config.skipSetup = "true"' <<<"$config")" >/dev/null; then
+          echo "  ERROR: could not update the config of the email OTP step in flow '$flowAlias' of realm '$realm'."
+          return 1
+        fi
+      fi
+      echo "  ~ set skipSetup on the email OTP step of flow '$flowAlias' in realm '$realm'"
+    done < <(jq -c '.[] | select(.providerId == "email-authenticator")' <<<"$executions")
+  done < <(jq -r '.[] | select(.builtIn | not) | .alias' <<<"$flows")
+}
+
+# ensureEmailOtpSkipSetup for every realm of the Keycloak server, including those without an instance folder
+# (which ./for-each-instance.sh ./create-keycloak-realm.sh does not reach). Keeps going after a failed realm.
+# Returns: 1 if the realms could not be listed or any realm failed.
+ensureEmailOtpSkipSetupInAllRealms() {
+  requireConfig KEYCLOAK_HOST && requireConfig KEYCLOAK_USER && requireConfig KEYCLOAK_PASSWORD || return 1
+  local realms realm failed=0
+  if ! realms=$(kcApi GET "") || ! jq -e 'type == "array"' <<<"$realms" >/dev/null 2>&1; then
+    echo "ERROR: could not list the realms of $KEYCLOAK_HOST." >&2
+    return 1
+  fi
+  while IFS= read -r realm; do
+    ensureEmailOtpSkipSetup "$realm" || failed=1
+  done < <(jq -r '.[].realm' <<<"$realms")
+  return $failed
+}

@@ -32,9 +32,9 @@ another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
 This only visits realms that have an instance folder. Before upgrading to the email OTP plugin, also set the
 flag on the other realms of the Keycloak server, from this scripts/ folder:
-  bash -c 'source lib/init.sh; source lib/keycloak.sh
-    for r in $(kcApi GET "" | jq -r ".[].realm"); do ensureEmailOtpSkipSetup "$r"; done'
-or in the admin console: flow > cog next to the email OTP step > key "skipSetup" = "true".
+  bash -c 'source lib/init.sh; source lib/keycloak.sh; ensureEmailOtpSkipSetupInAllRealms'
+which exits with an error if any realm failed. By hand: admin console > flow > cog next to the email OTP step >
+key "skipSetup" = "true".
 EOF
   exit "${1:-1}"
 }

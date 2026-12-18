@@ -660,3 +660,19 @@ ensureEmailOtpSkipSetup() {
     done < <(jq -c '.[] | select(.providerId == "email-authenticator")' <<<"$executions")
   done < <(jq -r '.[] | select(.builtIn | not) | .alias' <<<"$flows")
 }
+
+# ensureEmailOtpSkipSetup for every realm of the Keycloak server, including those without an instance folder
+# (which ./for-each-instance.sh ./create-keycloak-realm.sh does not reach). Keeps going after a failed realm.
+# Returns: 1 if the realms could not be listed or any realm failed.
+ensureEmailOtpSkipSetupInAllRealms() {
+  requireConfig KEYCLOAK_HOST && requireConfig KEYCLOAK_USER && requireConfig KEYCLOAK_PASSWORD || return 1
+  local realms realm failed=0
+  if ! realms=$(kcApi GET "") || ! jq -e 'type == "array"' <<<"$realms" >/dev/null 2>&1; then
+    echo "ERROR: could not list the realms of $KEYCLOAK_HOST." >&2
+    return 1
+  fi
+  while IFS= read -r realm; do
+    ensureEmailOtpSkipSetup "$realm" || failed=1
+  done < <(jq -r '.[].realm' <<<"$realms")
+  return $failed
+}

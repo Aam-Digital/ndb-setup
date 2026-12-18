@@ -182,16 +182,11 @@ else
   done
 fi
 
-# CouchDB 3 writes its admin-only default _security ([couchdb] default_security) into a database only when it
-# initialises it. A database from CouchDB 2.x (e.g. _global_changes, which 2.x created during setup) keeps an
-# empty _security. CouchDB reads empty members as open to any client, anonymous ones included, whatever the
-# admins are. So every database without members gets the "_admin" role as its members, in both modes, and the
-# same as its admins if those are empty too. Left alone:
-# - admins that are set: they may be a deliberate grant. replication-backend's startup check still flags a
-#   database that is not admin-only, for a person to review. So are databases whose members are set.
-# - _users: CouchDB refuses writes to its _security and protects it itself.
-# - app / app-attachments in database-only mode: they get "user_app" above. If that unchecked PUT failed,
-#   locking them to admins here would shut every user out.
+# CouchDB treats a database without members as open to any client, so give every such database the "_admin"
+# role as members (and as admins, if those are empty too). Left alone:
+# - members or admins that are set: they may be a deliberate grant.
+# - _users: CouchDB refuses writes to its _security.
+# - app / app-attachments in database-only mode: they get "user_app" above.
 echo "Restricting databases without members to admins..."
 securityFailed=false
 if ! allDbs=$(couchdbCurl -f "$DB_LOCAL_URL/_all_dbs") ||

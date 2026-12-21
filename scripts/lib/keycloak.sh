@@ -661,18 +661,121 @@ ensureEmailOtpSkipSetup() {
   done < <(jq -r '.[] | select(.builtIn | not) | .alias' <<<"$flows")
 }
 
-# ensureEmailOtpSkipSetup for every realm of the Keycloak server, including those without an instance folder
-# (which ./for-each-instance.sh ./create-keycloak-realm.sh does not reach). Keeps going after a failed realm.
+##############################
+# roles of the "app" client token without "Full scope allowed"
+##############################
+
+# "Full scope allowed" (a token carries all roles of the user) is deprecated and removed in Keycloak 27. Without
+# it a token only carries the roles mapped to its client. For the "app" client that mapping is a realm role
+# holding every role of the app as a child, mapped through a default client scope: a role created later only
+# has to become a child of it, which the app's admin UI can do with "manage-realm" (mapping it to a client
+# needs "manage-clients"). As long as the switch is on, the mapping has no effect.
+APP_ROLES_COMPOSITE="aam-all-roles"
+APP_ROLES_SCOPE="aam-roles"
+
+# Make APP_ROLES_COMPOSITE hold every realm role except Keycloak's technical ones (a user's own default
+# roles composite only adds Keycloak account roles to user_app), and map it into the "app" client's tokens
+# through the default client scope APP_ROLES_SCOPE. Idempotent; adds roles created since the last run.
+# Args: realm, uuid of the "app" client
+# Returns: 1 if something could not be read or written.
+ensureAppRolesClientScope() {
+  local realm="$1" clientUuid="$2" roles composite children missing scopes scopeId mapped defaults optionals
+  if ! roles=$(kcApi GET "$realm/roles") || ! jq -e 'type == "array"' <<<"$roles" >/dev/null 2>&1; then
+    echo "  ERROR: could not read the roles of realm '$realm'."
+    return 1
+  fi
+  if ! jq -e --arg r "$APP_ROLES_COMPOSITE" 'any(.[]; .name == $r)' <<<"$roles" >/dev/null; then
+    if ! kcCreate "$realm/roles" "$(jq -nc --arg r "$APP_ROLES_COMPOSITE" \
+      '{name: $r, description: "Technical: all roles of the app, mapped into its tokens. Do not assign it to users."}')" >/dev/null; then
+      echo "  ERROR: could not create the role '$APP_ROLES_COMPOSITE' in realm '$realm'."
+      return 1
+    fi
+    echo "  ~ created the role '$APP_ROLES_COMPOSITE' in realm '$realm'"
+  fi
+  if ! composite=$(kcApi GET "$realm/roles/$APP_ROLES_COMPOSITE") \
+    || ! children=$(kcApi GET "$realm/roles/$APP_ROLES_COMPOSITE/composites/realm") \
+    || ! jq -e '.id' <<<"$composite" >/dev/null 2>&1 || ! jq -e 'type == "array"' <<<"$children" >/dev/null 2>&1; then
+    echo "  ERROR: could not read the role '$APP_ROLES_COMPOSITE' of realm '$realm'."
+    return 1
+  fi
+  missing=$(jq -c --argjson c "$children" --arg self "$APP_ROLES_COMPOSITE" '[.[]
+    | select(.name != $self and .name != "offline_access" and .name != "uma_authorization"
+      and (.name | startswith("default-roles") | not))
+    | select(.name as $n | $c | all(.name != $n)) | {id, name}]' <<<"$roles")
+  if [ "$missing" != "[]" ]; then
+    if ! kcApi POST "$realm/roles/$APP_ROLES_COMPOSITE/composites" "$missing" >/dev/null; then
+      echo "  ERROR: could not add roles to '$APP_ROLES_COMPOSITE' in realm '$realm'."
+      return 1
+    fi
+    echo "  ~ added $(jq -r 'map(.name) | join(", ")' <<<"$missing") to '$APP_ROLES_COMPOSITE' in realm '$realm'"
+  fi
+
+  if ! scopes=$(kcApi GET "$realm/client-scopes") \
+    || ! scopeId=$(jq -er --arg s "$APP_ROLES_SCOPE" \
+      'if type == "array" then (map(select(.name == $s))[0].id // "") else error end' <<<"$scopes" 2>/dev/null); then
+    echo "  ERROR: could not read the client scopes of realm '$realm'."
+    return 1
+  fi
+  if [ -z "$scopeId" ]; then
+    if ! scopeId=$(kcCreate "$realm/client-scopes" "$(jq -nc --arg s "$APP_ROLES_SCOPE" '{name: $s,
+      protocol: "openid-connect",
+      attributes: {"include.in.token.scope": "false", "display.on.consent.screen": "false"}}')"); then
+      echo "  ERROR: could not create the client scope '$APP_ROLES_SCOPE' in realm '$realm'."
+      return 1
+    fi
+    echo "  ~ created the client scope '$APP_ROLES_SCOPE' in realm '$realm'"
+  fi
+  if ! mapped=$(kcApi GET "$realm/client-scopes/$scopeId/scope-mappings/realm") \
+    || ! jq -e 'type == "array"' <<<"$mapped" >/dev/null 2>&1; then
+    echo "  ERROR: could not read the role mappings of the client scope '$APP_ROLES_SCOPE' in realm '$realm'."
+    return 1
+  fi
+  if ! jq -e --arg r "$APP_ROLES_COMPOSITE" 'any(.[]; .name == $r)' <<<"$mapped" >/dev/null; then
+    if ! kcApi POST "$realm/client-scopes/$scopeId/scope-mappings/realm" "$(jq -c '[{id, name}]' <<<"$composite")" >/dev/null; then
+      echo "  ERROR: could not map '$APP_ROLES_COMPOSITE' to the client scope '$APP_ROLES_SCOPE' in realm '$realm'."
+      return 1
+    fi
+    echo "  ~ mapped '$APP_ROLES_COMPOSITE' to the client scope '$APP_ROLES_SCOPE' in realm '$realm'"
+  fi
+
+  if ! defaults=$(kcApi GET "$realm/clients/$clientUuid/default-client-scopes") \
+    || ! optionals=$(kcApi GET "$realm/clients/$clientUuid/optional-client-scopes") \
+    || ! jq -e -n --argjson d "$defaults" --argjson o "$optionals" \
+      '($d | type) == "array" and ($o | type) == "array"' >/dev/null 2>&1; then
+    echo "  ERROR: could not read the client scopes of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if jq -e --arg s "$APP_ROLES_SCOPE" 'any(.[]; .name == $s)' <<<"$defaults" >/dev/null; then
+    return 0
+  fi
+  # a scope is either default or optional for a client
+  if jq -e --arg s "$APP_ROLES_SCOPE" 'any(.[]; .name == $s)' <<<"$optionals" >/dev/null \
+    && ! kcApi DELETE "$realm/clients/$clientUuid/optional-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not remove the optional '$APP_ROLES_SCOPE' scope of the 'app' client in realm '$realm'."
+    return 1
+  fi
+  if ! kcApi PUT "$realm/clients/$clientUuid/default-client-scopes/$scopeId" >/dev/null; then
+    echo "  ERROR: could not add the '$APP_ROLES_SCOPE' scope to the 'app' client in realm '$realm'."
+    return 1
+  fi
+  echo "  ~ added the '$APP_ROLES_SCOPE' client scope to the 'app' client of realm '$realm'"
+}
+
+# The repairs of create-keycloak-realm.sh that need no instance folder (ensureEmailOtpSkipSetup and, in
+# realms with an "app" client, ensureAppRolesClientScope) for every realm of the Keycloak server, including
+# those that ./for-each-instance.sh ./create-keycloak-realm.sh does not reach. Keeps going after a failed realm.
 # Returns: 1 if the realms could not be listed or any realm failed.
-ensureEmailOtpSkipSetupInAllRealms() {
+repairAllRealms() {
   requireConfig KEYCLOAK_HOST && requireConfig KEYCLOAK_USER && requireConfig KEYCLOAK_PASSWORD || return 1
-  local realms realm failed=0
+  local realms realm appUuid failed=0
   if ! realms=$(kcApi GET "") || ! jq -e 'type == "array"' <<<"$realms" >/dev/null 2>&1; then
     echo "ERROR: could not list the realms of $KEYCLOAK_HOST." >&2
     return 1
   fi
   while IFS= read -r realm; do
     ensureEmailOtpSkipSetup "$realm" || failed=1
+    appUuid=$(getKeycloakClientUuid "$realm" app) || continue
+    ensureAppRolesClientScope "$realm" "$appUuid" || failed=1
   done < <(jq -r '.[].realm' <<<"$realms")
   return $failed
 }

@@ -85,18 +85,23 @@ if [ -z "$userId" ]; then
 fi
 echo "User id $userId"
 
-# assign all realm roles (idempotent — Keycloak ignores already-assigned roles)
+# assign all realm roles (idempotent — Keycloak ignores already-assigned roles), except APP_ROLES_COMPOSITE: it
+# holds every role, "no-email-2fa" too, only to map them into the app's tokens
 echo "assign realm roles..."
 roles=$(kcApi GET "$org/roles")
-kcApi POST "$org/users/$userId/role-mappings/realm" "$roles" >/dev/null || echo "  WARNING: assigning the realm roles failed."
+kcApi POST "$org/users/$userId/role-mappings/realm" \
+  "$(jq -c --arg c "$APP_ROLES_COMPOSITE" 'map(select(.name != $c))' <<<"$roles")" >/dev/null \
+  || echo "  WARNING: assigning the realm roles failed."
 
-# enable email 2FA by removing the "no-email-2fa" role (idempotent — removing an absent mapping is harmless)
+# enable email 2FA by removing the "no-email-2fa" role, and APP_ROLES_COMPOSITE that earlier runs assigned
+# (idempotent — removing an absent mapping is harmless)
 echo "enable 2fa for user..."
 roleId=$(echo "$roles" | jq -r '.[] | select(.name=="no-email-2fa") | .id')
 if [ -z "$roleId" ]; then
   echo "  WARNING: no 'no-email-2fa' role found."
 else
-  kcApi DELETE "$org/users/$userId/role-mappings/realm" "[{\"id\": \"$roleId\"}]" >/dev/null \
+  kcApi DELETE "$org/users/$userId/role-mappings/realm" \
+    "$(jq -c --arg c "$APP_ROLES_COMPOSITE" '[.[] | select(.name == "no-email-2fa" or .name == $c) | {id}]' <<<"$roles")" >/dev/null \
     || echo "  WARNING: removing the 'no-email-2fa' role failed."
 fi
 

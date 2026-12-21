@@ -350,15 +350,17 @@ backendClientDefaultScopesMatch() {
 # scope allowed" (deprecated, removed in Keycloak 27) its token only carries the roles mapped to it. Nothing to
 # compare for a definition without them (older aam-services).
 # Args: realm, definition JSON
+# Returns: 1 if a mapping is missing, 2 if the client or its mappings could not be read.
 backendClientScopeMappingsMatch() {
   local realm="$1" definition="$2" expected clientUuid mgmtUuid mapped
   expected=$(jq -c '[.clientScopeMappings["realm-management"][]? | select(.client == "aam-backend") | .roles[]]' \
     <<<"$definition" 2>/dev/null) || return 1
   [ "$expected" = "[]" ] && return 0
-  clientUuid=$(getKeycloakClientUuid "$realm" aam-backend) || return 1
-  mgmtUuid=$(getKeycloakClientUuid "$realm" realm-management) || return 1
-  mapped=$(kcApi GET "$realm/clients/$clientUuid/scope-mappings/clients/$mgmtUuid") || return 1
-  jq -e --argjson e "$expected" 'type == "array" and ($e - map(.name) | length) == 0' <<<"$mapped" >/dev/null 2>&1
+  clientUuid=$(getKeycloakClientUuid "$realm" aam-backend) || return 2
+  mgmtUuid=$(getKeycloakClientUuid "$realm" realm-management) || return 2
+  mapped=$(kcApi GET "$realm/clients/$clientUuid/scope-mappings/clients/$mgmtUuid") || return 2
+  jq -e 'type == "array"' <<<"$mapped" >/dev/null 2>&1 || return 2
+  jq -e --argjson e "$expected" '($e - map(.name) | length) == 0' <<<"$mapped" >/dev/null
 }
 
 # Returns 0 if the aam-backend service account has all the given (effective) realm-management roles, else 1.

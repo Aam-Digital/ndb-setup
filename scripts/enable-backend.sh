@@ -258,9 +258,18 @@ repairBackendConfig() {
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTID)" != "aam-backend" ] \
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTSECRET)" != "$keycloakSecret" ] \
       || ! backendServiceAccountRolesMatch "$org" "$definition" \
-      || ! backendClientDefaultScopesMatch "$org" "$definition" \
-      || ! backendClientScopeMappingsMatch "$org" "$definition"; then
+      || ! backendClientDefaultScopesMatch "$org" "$definition"; then
       fixKeycloakAdmin=true
+    else
+      backendClientScopeMappingsMatch "$org" "$definition"
+      case $? in
+        0) ;;
+        1) fixKeycloakAdmin=true ;;
+        *)
+          echo "ERROR: cannot read the scope mappings of the aam-backend client of '$org'."
+          failed=true
+          ;;
+      esac
     fi
     if [ -n "$definition" ] && { [ -z "$keycloakSecret" ] \
       || isPlaceholderValue "$(getVar "$envFile" REPLICATION_BACKEND_KEYCLOAK_CLIENT_ID)" \

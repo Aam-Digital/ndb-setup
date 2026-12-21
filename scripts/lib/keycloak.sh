@@ -210,6 +210,9 @@ importKeycloakClientDefinition() {
     #   the only one managed. Without no-delete, an import removes the clients earlier imports of the same realm
     #   created: in the shared platform realm every instance's import would delete the render clients of all
     #   the others.
+    # IMPORT_MANAGED_CLIENTSCOPEMAPPING=no-delete: a definition that declares client scope mappings (the roles a
+    #   client's tokens may carry without "Full scope allowed") would otherwise make them a managed type, and the
+    #   import would remove the scope mappings of every other client of the realm.
     # IMPORT_CACHE_ENABLED=false: the cache skips a file whose checksum is unchanged, so a client changed by
     #   hand would never be repaired - and the checksum lives on the realm, which instances share for the
     #   render clients.
@@ -223,6 +226,7 @@ importKeycloakClientDefinition() {
       -e IMPORT_FILES_LOCATIONS=/definitions/definition.json \
       -e IMPORT_VARSUBSTITUTION_ENABLED=true \
       -e IMPORT_MANAGED_CLIENT=no-delete \
+      -e IMPORT_MANAGED_CLIENTSCOPEMAPPING=no-delete \
       -e IMPORT_CACHE_ENABLED=false \
       -e IMPORT_REMOTE_STATE_ENABLED=false \
       "${passed[@]}" \
@@ -296,6 +300,11 @@ ensureKeycloakBackendClient() {
     echo "  aam-services $version after the import (a scope the realm does not have?)." >&2
     return 1
   fi
+  if ! backendClientScopeMappingsMatch "$realm" "$definition"; then
+    echo "  ERROR: the aam-backend client in realm '$realm' lacks realm-management scope mappings of the" >&2
+    echo "  definition of aam-services $version after the import." >&2
+    return 1
+  fi
   echo "  aam-backend client in realm '$realm' matches the definition of aam-services $version." >&2
   printf '%s\n' "$secret"
 }
@@ -335,6 +344,21 @@ backendClientDefaultScopesMatch() {
   jq -e --argjson s "$scopes" '($s | type) == "array"
     and ([.clients[] | select(.clientId == "aam-backend") | .defaultClientScopes[]?] - [$s[].name] | length) == 0' \
     <<<"$definition" >/dev/null 2>&1
+}
+
+# Returns 0 if the aam-backend client has every realm-management scope mapping of the definition: without "Full
+# scope allowed" (deprecated, removed in Keycloak 27) its token only carries the roles mapped to it. Nothing to
+# compare for a definition without them (older aam-services).
+# Args: realm, definition JSON
+backendClientScopeMappingsMatch() {
+  local realm="$1" definition="$2" expected clientUuid mgmtUuid mapped
+  expected=$(jq -c '[.clientScopeMappings["realm-management"][]? | select(.client == "aam-backend") | .roles[]]' \
+    <<<"$definition" 2>/dev/null) || return 1
+  [ "$expected" = "[]" ] && return 0
+  clientUuid=$(getKeycloakClientUuid "$realm" aam-backend) || return 1
+  mgmtUuid=$(getKeycloakClientUuid "$realm" realm-management) || return 1
+  mapped=$(kcApi GET "$realm/clients/$clientUuid/scope-mappings/clients/$mgmtUuid") || return 1
+  jq -e --argjson e "$expected" 'type == "array" and ($e - map(.name) | length) == 0' <<<"$mapped" >/dev/null 2>&1
 }
 
 # Returns 0 if the aam-backend service account has all the given (effective) realm-management roles, else 1.

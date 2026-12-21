@@ -258,7 +258,8 @@ repairBackendConfig() {
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTID)" != "aam-backend" ] \
       || [ "$(getVar "$appEnv" KEYCLOAK_CLIENTSECRET)" != "$keycloakSecret" ] \
       || ! backendServiceAccountRolesMatch "$org" "$definition" \
-      || ! backendClientDefaultScopesMatch "$org" "$definition"; then
+      || ! backendClientDefaultScopesMatch "$org" "$definition" \
+      || ! backendClientScopeMappingsMatch "$org" "$definition"; then
       fixKeycloakAdmin=true
     fi
     if [ -n "$definition" ] && { [ -z "$keycloakSecret" ] \

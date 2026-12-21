@@ -767,15 +767,20 @@ ensureAppRolesClientScope() {
 # Returns: 1 if the realms could not be listed or any realm failed.
 repairAllRealms() {
   requireConfig KEYCLOAK_HOST && requireConfig KEYCLOAK_USER && requireConfig KEYCLOAK_PASSWORD || return 1
-  local realms realm appUuid failed=0
+  local realms realm clients appUuid failed=0
   if ! realms=$(kcApi GET "") || ! jq -e 'type == "array"' <<<"$realms" >/dev/null 2>&1; then
     echo "ERROR: could not list the realms of $KEYCLOAK_HOST." >&2
     return 1
   fi
   while IFS= read -r realm; do
     ensureEmailOtpSkipSetup "$realm" || failed=1
-    appUuid=$(getKeycloakClientUuid "$realm" app) || continue
-    ensureAppRolesClientScope "$realm" "$appUuid" || failed=1
+    if ! clients=$(kcApi GET "$realm/clients?clientId=app") || ! jq -e 'type == "array"' <<<"$clients" >/dev/null 2>&1; then
+      echo "  ERROR: could not look up the 'app' client of realm '$realm'."
+      failed=1
+      continue
+    fi
+    appUuid=$(jq -r '.[0].id // empty' <<<"$clients")
+    [ -z "$appUuid" ] || ensureAppRolesClientScope "$realm" "$appUuid" || failed=1
   done < <(jq -r '.[].realm' <<<"$realms")
   return $failed
 }

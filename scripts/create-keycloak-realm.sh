@@ -12,7 +12,7 @@ Usage:
               exists; only used when the realm is created
 
 Config (setup.env / environment, or Bitwarden when BWS_ACCESS_TOKEN is set):
-  KEYCLOAK_HOST, KEYCLOAK_USER, KEYCLOAK_PASSWORD; SMTP_SERVER, SMTP_PASSWORD (only to create the realm)
+  KEYCLOAK_HOST, KEYCLOAK_SETUP_CLIENT_SECRET; SMTP_SERVER, SMTP_PASSWORD (only to create the realm)
 
 Re-running it on an existing instance reuses the realm and repairs what older realm templates lack:
   - the realm-management roles of the "account_manager" role (view-realm, manage-users, manage-realm), needed
@@ -62,8 +62,7 @@ locale="${2:-}"
 baseConfig="${3:-}"
 
 requireConfig KEYCLOAK_HOST
-requireConfig KEYCLOAK_USER
-requireConfig KEYCLOAK_PASSWORD
+requireConfig KEYCLOAK_SETUP_CLIENT_SECRET
 
 requireCentralKeycloak "$path/.env" || exit 1
 

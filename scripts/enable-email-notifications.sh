@@ -9,7 +9,7 @@ Usage:
 
 Config (setup.env / environment, or Bitwarden when BWS_ACCESS_TOKEN is set):
   SMTP_SERVER, SMTP_PASSWORD (only if the instance has no SMTP config yet);
-  KEYCLOAK_HOST, KEYCLOAK_USER, KEYCLOAK_PASSWORD (to give the backend's service account the "view-users"
+  KEYCLOAK_HOST, KEYCLOAK_SETUP_CLIENT_SECRET (to give the backend's service account the "view-users"
   role; without them it continues with a warning)
 
 Re-running it keeps existing SMTP settings and only repairs what's missing or outdated (the "view-users"
@@ -122,15 +122,14 @@ keycloakClientSecret=$(getVar "$path/.env" REPLICATION_BACKEND_KEYCLOAK_CLIENT_S
 # Resolve Keycloak admin credentials (needed to assign AND verify the realm-management roles). getConfig
 # prefers setup.env / the environment and falls back to BWS when a token is set. Best-effort under
 # `set -e`: a failed lookup leaves the value empty (adminCredsAvailable=false) and we continue with a warning.
-if [[ -z "${KEYCLOAK_HOST:-}" || -z "${KEYCLOAK_USER:-}" || -z "${KEYCLOAK_PASSWORD:-}" ]]; then
+if [[ -z "${KEYCLOAK_HOST:-}" || -z "${KEYCLOAK_SETUP_CLIENT_SECRET:-}" ]]; then
   KEYCLOAK_HOST=$(getConfig KEYCLOAK_HOST || true)
-  KEYCLOAK_USER=$(getConfig KEYCLOAK_USER || true)
-  KEYCLOAK_PASSWORD=$(getConfig KEYCLOAK_PASSWORD || true)
+  KEYCLOAK_SETUP_CLIENT_SECRET=$(getConfig KEYCLOAK_SETUP_CLIENT_SECRET || true)
 fi
 
 adminCredsAvailable=false
 roleAlreadyPresent=false
-if [[ -n "${KEYCLOAK_HOST:-}" && -n "${KEYCLOAK_USER:-}" && -n "${KEYCLOAK_PASSWORD:-}" ]]; then
+if [[ -n "${KEYCLOAK_HOST:-}" && -n "${KEYCLOAK_SETUP_CLIENT_SECRET:-}" ]]; then
   adminCredsAvailable=true
   source "$scriptDir/lib/keycloak.sh"
   if serviceAccountHasRealmManagementRole "$org" "view-users"; then
@@ -151,7 +150,7 @@ if [ "$isEmailAlreadyEnabled" == "true" ] && [ -n "$existingKeycloakServerUrl" ]
   if [ "$adminCredsAvailable" != "true" ] && [ "$clientIdNeedsRepair" != "true" ] && [ "$basePathNeedsCleanup" != "true" ] && [ "$emailBrandingNeedsMigration" != "true" ]; then
     echo "Email is configured for instance '$org', but Keycloak admin credentials are unavailable, so the"
     echo "'view-users' role on the aam-backend service account could not be verified or repaired."
-    echo "If recipient lookups fail with 'HTTP 403 Forbidden', re-run with KEYCLOAK_HOST/USER/PASSWORD in setup.env"
+    echo "If recipient lookups fail with 'HTTP 403 Forbidden', re-run with KEYCLOAK_HOST/KEYCLOAK_SETUP_CLIENT_SECRET in setup.env"
     echo "(or a BWS_ACCESS_TOKEN that can read the Keycloak secrets)."
     exit 0
   fi
@@ -187,7 +186,7 @@ if [ "$adminCredsAvailable" == "true" ]; then
     echo "  WARNING: Could not confirm the 'view-users' role on the aam-backend service account."
   fi
 else
-  echo "  WARNING: Keycloak admin credentials unavailable (set KEYCLOAK_HOST/USER/PASSWORD in setup.env, or BWS_ACCESS_TOKEN)."
+  echo "  WARNING: Keycloak admin credentials unavailable (set KEYCLOAK_HOST/KEYCLOAK_SETUP_CLIENT_SECRET in setup.env, or BWS_ACCESS_TOKEN)."
   echo "           Skipping realm-management role assignment/verification — recipient lookups may fail with HTTP 403."
 fi
 
@@ -271,6 +270,6 @@ else
   echo ""
   echo "Email notifications configured, BUT the aam-backend service account's realm-management 'view-users'"
   echo "role could NOT be confirmed. Recipient email lookups may fail with 'HTTP 403 Forbidden'."
-  echo "Re-run this script with Keycloak admin access (KEYCLOAK_HOST/USER/PASSWORD in setup.env, or a"
+  echo "Re-run this script with Keycloak admin access (KEYCLOAK_HOST/KEYCLOAK_SETUP_CLIENT_SECRET in setup.env, or a"
   echo "BWS_ACCESS_TOKEN that can read the Keycloak secrets) to assign and verify the role."
 fi

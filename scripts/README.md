@@ -63,6 +63,6 @@ Provide the values a script needs in `setup.env` or the environment (see
 [`setup.example.env`](../setup.example.env)). If one is missing, the script says which one and how to set it:
 
 ```bash
-KEYCLOAK_HOST=keycloak.example.com KEYCLOAK_USER=admin KEYCLOAK_PASSWORD=… \
+KEYCLOAK_HOST=keycloak.example.com KEYCLOAK_SETUP_CLIENT_SECRET=… \
   ./create-keycloak-realm.sh acme en
 ```

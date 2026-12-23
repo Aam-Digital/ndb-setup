@@ -266,8 +266,8 @@ If the `Email 2FA` flow is not available in the realm (section "Authentication")
 6. On the new step (`Condition - Device Trusted`) click on `Disabled` and change it to `Required`
 7. Click on the cog icon next to `Required` and enter `trusted-config` as `Alias` and click `Save`
 8. Again click on the `+` icon for `Email 2FA Browser - Conditional OTP`
-9. Select `Add step`, there select `Email OTP` and click `Add`
-10. Change `Disabled` to `Required` for `Email OTP`
+9. Select `Add step`, there select `Email OTP (No Enrollment)` and click `Add`
+10. Change `Disabled` to `Required` for `Email OTP (No Enrollment)`
 11. Again click on the `+` icon for `Email 2FA Browser - Conditional OTP`
 12. Select `Add step`, there select `Register Trusted Device` and click `Add`
 13. Change `Disabled` to `Required` for `Register Trusted Device`

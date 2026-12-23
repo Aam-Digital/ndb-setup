@@ -24,9 +24,21 @@ Re-running it on an existing instance reuses the realm and repairs what older re
   - the "app" client's login security: redirect URIs / web origins still "*" are limited to the instance's
     own domain, PKCE S256 is required and the password grant is turned off. An instance also served under
     other domains needs them added to the "app" client again by hand.
+  - the email OTP step of the 2FA flow gets `skipSetup=true`. Run this on every realm before deploying a
+    keycloak-aam image with the upstream email OTP plugin, which then switches the step to
+    "email-authenticator-no-enrollment" on startup; without it users who never enrolled cannot log in.
+  - the role "aam-all-roles" (every role of the app as a child, including roles created since the last run)
+    and the default client scope "aam-roles" of the "app" client, which maps it into the app's tokens. This
+    is what keeps the roles in the token once "Full scope allowed" of the "app" client is turned off (it is
+    removed in Keycloak 27); while the switch is on it changes nothing.
 It refuses to create a new realm for an instance that was already set up, or to repoint an instance that uses
 another Keycloak. For all instances:
   ./for-each-instance.sh ./create-keycloak-realm.sh
+This only visits realms that have an instance folder. Before upgrading to the email OTP plugin, also run the
+last two repairs on the other realms of the Keycloak server, from this scripts/ folder:
+  bash -c 'source lib/init.sh; source lib/keycloak.sh; repairAllRealms'
+which exits with an error if any realm failed. The email OTP flag by hand: admin console > flow > cog next to
+the email OTP step > key "skipSetup" = "true".
 EOF
   exit "${1:-1}"
 }
@@ -162,6 +174,8 @@ ensureAccountManagerRealmManagementRoles "$org" || repairFailed=true
 ensureExactUsernameUserProfileAttribute "$org" || repairFailed=true
 ensureAppClientAdminApiScope "$org" "$client" || repairFailed=true
 ensureAppClientRedirectRestrictions "$org" "$client" "$url" || repairFailed=true
+ensureEmailOtpSkipSetup "$org" || repairFailed=true
+ensureAppRolesClientScope "$org" "$client" || repairFailed=true
 
 if [ "$repairFailed" = true ]; then
   echo "Keycloak realm '$org' is configured, but a repair failed (see above)."

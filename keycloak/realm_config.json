@@ -499,7 +499,7 @@
         },
         {
           "authenticatorConfig": "otp",
-          "authenticator": "email-authenticator",
+          "authenticator": "email-authenticator-no-enrollment",
           "authenticatorFlow": false,
           "requirement": "REQUIRED",
           "priority": 3,

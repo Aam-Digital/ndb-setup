@@ -57,7 +57,6 @@ The following things can be automatically done
 1. Deploy the application
 2. (optional) add the permission backend
 3. (optional) connect with a running Keycloak
-4. (optional) migrate users from CouchDB to Keycloak
 
 To log errors with [Sentry](https://sentry.io/), set `SENTRY_DSN_APP` (and `SENTRY_DSN_REPLICATION_BACKEND`) in the `setup.env` file
 and run `scripts/enable-sentry.sh <instance> y`, which writes the app's DSN as `remoteLoggingDsn` into the instance's `config.json`.

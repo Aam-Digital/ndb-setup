@@ -12,6 +12,23 @@ settings it knows about (see its header):
 ./scripts/for-each-instance.sh ./scripts/create-keycloak-realm.sh
 ```
 
+## Service account of the setup scripts
+
+The setup scripts authenticate as the client `ndb-setup` in the `master` realm, not as a person or the shared
+`admin` user. Personal admin accounts require OTP, which a script cannot answer. Create the client once per
+Keycloak server, in the Admin Console with realm `master` selected:
+
+1. Clients → Create client: Client ID `ndb-setup`, "Client authentication" on. As authentication flow, enable
+   only "Service accounts roles".
+2. Client scopes → Add client scope → `kc-admin-api`, as "Default". Without it, Keycloak 26.8.2 and later
+   answer every Admin API call with HTTP 401.
+3. Service accounts roles → Assign role → the **realm role** `admin`. The scripts create realms and also repair
+   existing ones, for which `create-realm` is not enough: it only covers realms the client created itself.
+4. Credentials → copy the client secret and store it as `KEYCLOAK_SETUP_CLIENT_SECRET` in Bitwarden Secrets
+   Manager, or in the server's `setup.env`.
+
+The secret gives full access to every realm. Regenerating it under "Credentials" revokes the old one.
+
 ## Upgrading Keycloak (e.g. 23 → 26)
 
 The upgrade is an in-place upgrade of the existing Keycloak Postgres DB, migrated automatically on the first

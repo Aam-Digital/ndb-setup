@@ -21,7 +21,7 @@ Requires replication-backend, the canonical docker-compose.yml (run update-compo
 aam-platform realm on the central Keycloak, and the instance's own realm (it is never created here).
 
 Config (setup.env / environment, or Bitwarden when BWS_ACCESS_TOKEN is set; see setup.example.env):
-  CARBONE_HOST, KEYCLOAK_HOST, KEYCLOAK_USER, KEYCLOAK_PASSWORD, SENTRY_AUTH_TOKEN, SENTRY_DSN_BACKEND
+  CARBONE_HOST, KEYCLOAK_HOST, KEYCLOAK_SETUP_CLIENT_SECRET, SENTRY_AUTH_TOKEN, SENTRY_DSN_BACKEND
 
 If the instance already has a backend config (application.env) but the backend is not enabled in
 COMPOSE_PROFILES, that config is kept (its secrets included, e.g. CRYPTO_CONFIGURATION_SECRET) and brought
@@ -369,8 +369,7 @@ if [ "$repairOnly" = true ] && ! backendEnabledCheck; then
 fi
 
 requireConfig KEYCLOAK_HOST
-requireConfig KEYCLOAK_PASSWORD
-requireConfig KEYCLOAK_USER
+requireConfig KEYCLOAK_SETUP_CLIENT_SECRET
 if ! getKeycloakToken; then
   echo "ERROR: Failed to authenticate with Keycloak. Abort."
   exit 1

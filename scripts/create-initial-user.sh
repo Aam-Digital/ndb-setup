@@ -11,7 +11,7 @@ Asks for the email if it is not given. The email is also used as the Keycloak us
 former user name) is still accepted and ignored.
 
 Config (setup.env / environment, or Bitwarden when BWS_ACCESS_TOKEN is set):
-  KEYCLOAK_HOST, KEYCLOAK_USER, KEYCLOAK_PASSWORD
+  KEYCLOAK_HOST, KEYCLOAK_SETUP_CLIENT_SECRET
 
 Safe to re-run: an existing Keycloak user with that email is reused, and the verification email is only sent
 when the Keycloak user is created.
@@ -54,8 +54,7 @@ fi
 userName=$(echo "$userEmail" | tr '[:upper:]' '[:lower:]')
 
 requireConfig KEYCLOAK_HOST
-requireConfig KEYCLOAK_USER
-requireConfig KEYCLOAK_PASSWORD
+requireConfig KEYCLOAK_SETUP_CLIENT_SECRET
 
 ##############################
 # Keycloak user

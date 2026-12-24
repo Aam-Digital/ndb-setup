@@ -2,7 +2,7 @@
 # Keycloak admin API helpers for ndb-setup scripts. Source after lib/init.sh:
 #   source "$scriptDir/lib/keycloak.sh"
 #
-# Requires: KEYCLOAK_HOST, KEYCLOAK_USER, KEYCLOAK_PASSWORD set before use (requireConfig), and jq.
+# Requires: KEYCLOAK_HOST, KEYCLOAK_SETUP_CLIENT_SECRET set before use (requireConfig), and jq.
 # The admin token is fetched (and refreshed, it is short-lived) automatically; call getKeycloakToken once up
 # front only to fail early with a clear error.
 #
@@ -18,21 +18,25 @@ fi
 # Keycloak admin API
 ##############################
 
-# Obtain a Keycloak admin access token.
+# The client in the master realm these scripts authenticate as (see "Service account of the setup scripts" in
+# keycloak/README.md), instead of a person's or the shared "admin" account.
+KEYCLOAK_SETUP_CLIENT_ID="ndb-setup"
+
+# Obtain a Keycloak admin access token. The secret goes through stdin, so it does not show up in `ps`.
 # Sets: token (global)
 getKeycloakToken() {
   local raw
-  raw=$(curl -s -L "https://$KEYCLOAK_HOST/realms/master/protocol/openid-connect/token" \
-    -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data-urlencode username="$KEYCLOAK_USER" \
-    --data-urlencode password="$KEYCLOAK_PASSWORD" \
-    --data-urlencode grant_type=password \
-    --data-urlencode client_id=admin-cli)
+  raw=$(printf '%s' "$KEYCLOAK_SETUP_CLIENT_SECRET" \
+    | curl -s -L "https://$KEYCLOAK_HOST/realms/master/protocol/openid-connect/token" \
+      -H 'Content-Type: application/x-www-form-urlencoded' \
+      --data-urlencode grant_type=client_credentials \
+      --data-urlencode client_id="$KEYCLOAK_SETUP_CLIENT_ID" \
+      --data-urlencode client_secret@-)
   token=$(echo "$raw" | jq -r '.access_token // empty' 2>/dev/null)
   _kcTokenAt=$SECONDS
 
   if [ -z "$token" ]; then
-    echo "ERROR: Failed to get Keycloak admin token." >&2
+    echo "ERROR: Failed to get a Keycloak admin token as client '$KEYCLOAK_SETUP_CLIENT_ID'." >&2
     return 1
   fi
 }
@@ -200,7 +204,8 @@ importKeycloakClientDefinition() {
   local output status=0
   # exported in this subshell only
   output=$(
-    export KEYCLOAK_URL="https://$KEYCLOAK_HOST" KEYCLOAK_USER KEYCLOAK_PASSWORD
+    export KEYCLOAK_URL="https://$KEYCLOAK_HOST" KEYCLOAK_GRANTTYPE=client_credentials \
+      KEYCLOAK_CLIENTID="$KEYCLOAK_SETUP_CLIENT_ID" KEYCLOAK_CLIENTSECRET="$KEYCLOAK_SETUP_CLIENT_SECRET"
     for var in "$@"; do
       export "${var?}"
     done
@@ -219,7 +224,7 @@ importKeycloakClientDefinition() {
     #   the same Keycloak, which would delete aam-backend.
     docker run --rm \
       -v "$dir/definition.json:/definitions/definition.json:ro" \
-      -e KEYCLOAK_URL -e KEYCLOAK_USER -e KEYCLOAK_PASSWORD \
+      -e KEYCLOAK_URL -e KEYCLOAK_GRANTTYPE -e KEYCLOAK_CLIENTID -e KEYCLOAK_CLIENTSECRET \
       -e IMPORT_FILES_LOCATIONS=/definitions/definition.json \
       -e IMPORT_VARSUBSTITUTION_ENABLED=true \
       -e IMPORT_MANAGED_CLIENT=no-delete \
